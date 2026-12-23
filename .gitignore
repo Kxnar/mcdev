@@ -1,0 +1,9 @@
+.gradle/
+build/
+target/
+run/
+/dist/
+*.class
+.idea/
+.vscode/
+__pycache__/
