@@ -1,0 +1,18 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "category": "misc",
+  "pattern": [
+    "CCC",
+    "CFC",
+    "BGB"
+  ],
+  "key": {
+    "C": "minecraft:copper_ingot",
+    "F": "minecraft:furnace",
+    "B": "minecraft:bricks",
+    "G": "minecraft:glass"
+  },
+  "result": {
+    "id": "heliograph:kiln"
+  }
+}

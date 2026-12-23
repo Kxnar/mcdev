@@ -1,0 +1,45 @@
+{
+  "parent": "minecraft:block/block",
+  "textures": {
+    "pane": {
+      "force_translucent": true,
+      "sprite": "heliograph:block/chamber_pane"
+    },
+    "particle": "heliograph:block/chamber_glass"
+  },
+  "elements": [
+    {
+      "from": [
+        -11,
+        -11,
+        7.75
+      ],
+      "to": [
+        27,
+        27,
+        8.25
+      ],
+      "shade": false,
+      "faces": {
+        "north": {
+          "texture": "#pane",
+          "uv": [
+            0,
+            0,
+            16,
+            16
+          ]
+        },
+        "south": {
+          "texture": "#pane",
+          "uv": [
+            0,
+            0,
+            16,
+            16
+          ]
+        }
+      }
+    }
+  ]
+}

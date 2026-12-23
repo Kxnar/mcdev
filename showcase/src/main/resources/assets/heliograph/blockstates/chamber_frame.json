@@ -1,0 +1,21 @@
+{
+  "variants": {
+    "shape=plain": {
+      "model": "heliograph:block/chamber_frame"
+    },
+    "shape=corner": {
+      "model": "heliograph:block/chamber_corner"
+    },
+    "shape=x": {
+      "model": "heliograph:block/chamber_bar"
+    },
+    "shape=y": {
+      "model": "heliograph:block/chamber_bar",
+      "z": 90
+    },
+    "shape=z": {
+      "model": "heliograph:block/chamber_bar",
+      "y": 90
+    }
+  }
+}

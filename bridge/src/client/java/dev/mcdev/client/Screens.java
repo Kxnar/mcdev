@@ -268,7 +268,11 @@ public final class Screens {
 		out.addProperty("width", minecraft.getWindow().getGuiScaledWidth());
 		out.addProperty("height", minecraft.getWindow().getGuiScaledHeight());
 		if (minecraft.gui.overlay() != null) out.addProperty("overlay", minecraft.gui.overlay().getClass().getName());
-		if (screen == null) return out;
+		if (screen == null) {
+			// What mods draw on the HUD.
+			Parts.add(out, null);
+			return out;
+		}
 		out.addProperty("pauses_game", screen.isPauseScreen());
 		double[] pointer = Input.pointer();
 		JsonArray at = new JsonArray();
@@ -315,6 +319,7 @@ public final class Screens {
 			if (!seen.contains(renderable) && renderable instanceof AbstractWidget label) labels.add(widget(label));
 		}
 		if (!labels.isEmpty()) out.add("labels", labels);
+		Parts.add(out, screen);
 		return out;
 	}
 }

@@ -1,0 +1,21 @@
+{
+	"schemaVersion": 1,
+	"id": "heliograph",
+	"version": "${version}",
+	"name": "Heliograph",
+	"description": "Machines that run on light. The showcase mod for mcdev.",
+	"license": "CC0-1.0",
+	"environment": "*",
+	"entrypoints": {
+		"main": ["heliograph.Heliograph"],
+		"client": ["heliograph.client.HeliographClient"],
+		"mcdev:tweaks": ["heliograph.DevTweaks"],
+		"mcdev:tree": ["heliograph.client.DevTree"]
+	},
+	"depends": {
+		"fabricloader": ">=0.20.1",
+		"minecraft": "~26.4.1",
+		"java": ">=25",
+		"fabric-api": "*"
+	}
+}

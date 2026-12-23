@@ -1,0 +1,9 @@
+{
+  "values": [
+    "heliograph:heliostat",
+    "heliograph:chamber_frame",
+    "heliograph:chamber_glass",
+    "heliograph:prism_chamber",
+    "heliograph:kiln"
+  ]
+}

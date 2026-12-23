@@ -1,0 +1,8 @@
+{
+  "parent": "minecraft:block/orientable",
+  "textures": {
+    "front": "heliograph:block/kiln_front",
+    "side": "heliograph:block/kiln_side",
+    "top": "heliograph:block/kiln_top"
+  }
+}

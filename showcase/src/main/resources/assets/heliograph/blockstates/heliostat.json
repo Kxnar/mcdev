@@ -1,0 +1,19 @@
+{
+  "variants": {
+    "facing=north": {
+      "model": "heliograph:block/heliostat"
+    },
+    "facing=east": {
+      "model": "heliograph:block/heliostat",
+      "y": 90
+    },
+    "facing=south": {
+      "model": "heliograph:block/heliostat",
+      "y": 180
+    },
+    "facing=west": {
+      "model": "heliograph:block/heliostat",
+      "y": 270
+    }
+  }
+}

@@ -1,0 +1,8 @@
+{
+  "parent": "minecraft:block/orientable",
+  "textures": {
+    "front": "heliograph:block/prism_chamber_front",
+    "side": "heliograph:block/chamber_frame",
+    "top": "heliograph:block/chamber_frame"
+  }
+}

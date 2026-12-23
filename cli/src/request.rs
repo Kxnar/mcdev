@@ -88,7 +88,7 @@ args!(Act {
     /// place: put the held block at pos, against a visible neighbour. interact: aim at pos and use
     /// it with the held item. dig: hold attack on pos until it breaks.
     /// key: a key such as escape, e or f3, or a mapping such as key.jump. click, hover, drag,
-    /// scroll: slot, widget or xy on the open screen, with its revision. type: text.
+    /// scroll: slot, widget, part or xy on the open screen, with its revision. type: text.
     /// goto: walk to pos over clear terrain. follow: walk after an entity.
     action: ActAction,
     /// Block position.
@@ -106,6 +106,8 @@ args!(Act {
     slot: i32,
     /// Widget ID from tree.
     widget: i32,
+    /// Part ID from tree, for something a mod draws itself.
+    part: String,
     /// GUI-scaled screen coordinates.
     xy: [f64; 2],
     /// Destination slot for drag.
@@ -233,7 +235,7 @@ pub fn tools() -> Vec<(&'static str, &'static str, Value)> {
     }
     vec![
         ("mc_state", "Read the running game: readiness, player, blocks, inventories, entities, registries, tags, recipes, resources, timings and recent events.", schema::<State>()),
-        ("mc_tree", "List the open screen: menu type, slots, widgets, labels, bounds and the revision that screen actions need. Custom drawing is only visible in mc_screenshot.", schema::<Tree>()),
+        ("mc_tree", "List the open screen: menu type, slots, widgets, labels, bounds and the revision that screen actions need. Mods can also name what they draw themselves, on a screen or the HUD, as parts. Other custom drawing is only visible in mc_screenshot.", schema::<Tree>()),
         ("mc_act", "Give the player real input: look, move, use, attack, place, interact, dig, keys, and mouse actions on the open screen. Returns once input is dispatched; inspect the effect separately.", schema::<Act>()),
         ("mc_world", "Run Minecraft commands and set up the private test world, save it, or stop the game.", schema::<World>()),
         ("mc_wait", "Wait for a condition in the game, or control simulation time: pause, step, resume, tick_rate.", schema::<Wait>()),

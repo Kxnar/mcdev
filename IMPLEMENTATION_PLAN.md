@@ -43,7 +43,7 @@ The CLI prints JSON by default. `shot` writes a PNG to stdout and `events --foll
 | MCP tool | CLI examples | What Minecraft supplies |
 |---|---|---|
 | `mc_state` | `state`, `state player`, `state block 0 65 2`, `state inventory 0 65 2`, `state entity <uuid>`, `events` | Readiness, dimension, tick, player, inventory, world, registry, timings and events. Use authoritative server state by default. Offer client observations explicitly. |
-| `mc_tree` | `tree`, `tree tooltip` | Screen, menu type, labels, slot IDs, stacks, hover target, tooltip, bounds, GUI scale and revision. Custom pixels remain visible in the screenshot. |
+| `mc_tree` | `tree`, `tree tooltip` | Screen, menu type, labels, slot IDs, stacks, hover target, tooltip, bounds, GUI scale and revision. A mod can name what it draws itself through the optional `mcdev:tree` entrypoint, listed as `parts` that can be clicked by ID. Other custom pixels remain visible in the screenshot. |
 | `mc_act` | `look`, `move`, `use`, `attack`, `place`, `interact`, `key`, `click`, `type`, `hover`, `drag`, `scroll`, `dig` | In-game player and screen input. Movement and held keys have a finite duration. A slot click uses the menu’s normal click path. |
 | `mc_world` | `command "time set day"`, `teleport`, `setblock`, `give`, `save`, `stop` | Run Minecraft commands, including mod commands, and manage the test world. Use `mc_act` to exercise actual player interactions. |
 | `mc_wait` | `wait ready`, `wait screen <type-or-none>`, `wait block <x> <y> <z> <id>`, `wait event`, `pause`, `step 20`, `resume`, `tick rate` | A game-side condition or a controlled number of server simulation ticks. For custom screens also accept an exact title or class from `tree`. All waits have deadlines. |

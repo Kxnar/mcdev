@@ -29,6 +29,20 @@ public final class Tweaks {
 		Object original;
 		boolean changed;
 
+		/** A dedicated server cannot reach a client's values. */
+		boolean here() {
+			return !this.client || Router.hasClient();
+		}
+
+		/** What can be said about it from anywhere. */
+		JsonObject elsewhere() {
+			JsonObject out = new JsonObject();
+			out.addProperty("id", this.id);
+			out.addProperty("thread", "client");
+			out.addProperty("available", false);
+			return out;
+		}
+
 		GameThread thread() {
 			return this.client ? Router.clientThread() : World.THREAD;
 		}
@@ -97,7 +111,7 @@ public final class Tweaks {
 
 	static JsonObject list(Call call) {
 		JsonArray values = new JsonArray();
-		for (Tweak tweak : all().values()) values.add(tweak.thread().run(call, tweak::json));
+		for (Tweak tweak : all().values()) values.add(tweak.here() ? tweak.thread().run(call, tweak::json) : tweak.elsewhere());
 		JsonObject out = new JsonObject();
 		out.add("tweaks", values);
 		return out;
@@ -140,6 +154,7 @@ public final class Tweaks {
 	static JsonObject reset(Call call) {
 		List<Tweak> chosen = call.args.has("id") ? List.of(find(call.args.string("id"))) : List.copyOf(all().values());
 		for (Tweak tweak : chosen) {
+			if (!tweak.here() && !call.args.has("id")) continue;
 			tweak.thread().run(call, () -> {
 				tweak.restore();
 				return true;

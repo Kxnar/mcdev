@@ -57,7 +57,7 @@ If the host starts it elsewhere, set `MCDEV_PROJECT` to the project. The tools a
 ### Things worth knowing
 
 - Positions in `state`, `setblock` and `interact` are blocks. `teleport` takes exact coordinates.
-- Clicks need the `revision` from `tree`. A changed screen refuses them, so read `tree` again.
+- Clicks need the `revision` from `tree`. A changed screen refuses them, so read `tree` again. They can name a slot, a widget, a part your mod names, or a point: `mcdev click slot 3 --revision 7`.
 - An action's reply says that input was sent. Read the state to see what it did.
 - One change runs at a time. Others get `busy`. Reads and waits always run.
 - `wait ready` reports `screen_waiting` when the game asks something first, such as Fabric's warning about removed content. Use `tree` and `click` to answer it.
@@ -73,6 +73,25 @@ mcdev tweak list
 mcdev tweak example:crusher.speed 40
 mcdev tweak reset
 ```
+
+### Naming what a screen draws itself
+
+`tree` lists slots and widgets. A gauge or button that a mod paints itself is only visible in a picture, unless the mod names it. Under the entrypoint `mcdev:tree`, a mod can offer a `Function` from the open screen, or `null` for the HUD, to a list of maps. It needs only Java's own types. See [DevTree.java](showcase/src/client/java/heliograph/client/DevTree.java).
+
+| Key | |
+|---|---|
+| `id` | Required, such as `mymod:energy` |
+| `role`, `text` | What it is, and what it says |
+| `value`, `max`, `active` | Numbers and state |
+| `bounds` | `int[] {x, y, width, height}` in GUI coordinates |
+
+They appear as `parts`. One with bounds can be clicked, hovered or scrolled:
+
+```sh
+mcdev click part heliograph:kiln.mode.powered --revision 7
+```
+
+A source that fails is listed under `part_errors`, and the rest still appear.
 
 ### Dedicated server, without a display
 
@@ -95,6 +114,10 @@ agent-gui env MCDEV_DIR="$MCDEV_DIR" MCDEV_HOME="$MCDEV_HOME" JAVA_HOME="$JAVA_H
   ./gradlew -I "$MCDEV_HOME/dev.gradle" runClient
 ```
 
+## Showcase
+
+With a client running in `showcase/`, `scene.sh` builds the machines and `capture.sh` takes every picture and number on the landing page. It takes about 80 seconds and needs Python 3 and ffmpeg.
+
 ## Safety
 
 The bridge only acts in a development launch that `dev.gradle` started. It listens on a Unix socket in a directory only you can enter, never on the network. It opens only its own test world, and disables Microsoft sign-in and LAN publishing for the run. It offers no shell, file access or code evaluation, but Minecraft commands can change that test world freely.
@@ -106,5 +129,7 @@ The bridge only acts in a development launch that `dev.gradle` started. It liste
 | `bridge/` | The Fabric mod |
 | `cli/` | The CLI and MCP server |
 | `dev.gradle` | The init script |
-| `example/` | An ordinary mod to try it on |
+| `example/` | A small ordinary mod to try it on |
+| `showcase/` | Heliograph, a larger one: machines, beams, a 3×3×3 structure and its own screen |
+| `site/` | A landing page. Open `index.html` in a browser |
 | `experiments/java-reload/` | Swapping one method body in a running game. Separate, and not installed |

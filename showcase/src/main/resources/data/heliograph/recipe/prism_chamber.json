@@ -1,0 +1,17 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "category": "misc",
+  "pattern": [
+    "FAF",
+    "AGA",
+    "FAF"
+  ],
+  "key": {
+    "F": "heliograph:chamber_frame",
+    "A": "minecraft:amethyst_shard",
+    "G": "minecraft:glass"
+  },
+  "result": {
+    "id": "heliograph:prism_chamber"
+  }
+}

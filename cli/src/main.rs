@@ -63,10 +63,10 @@ impl MaybeBlock {
     }
 }
 
-/// `slot 3`, `widget 0` or `xy 120 80`, in GUI coordinates from `tree`
+/// `slot 3`, `widget 0`, `part example:toggle` or `xy 120 80`, in GUI coordinates from `tree`
 #[derive(Args)]
 struct Pointer {
-    /// slot N, widget N or xy X Y
+    /// slot N, widget N, part ID or xy X Y
     #[arg(num_args = 1.., required = true)]
     at: Vec<String>,
     /// Revision from tree
@@ -218,7 +218,7 @@ enum Verb {
     /// Scroll the open screen, or the hotbar. Positive is up
     Scroll {
         amount: f64,
-        /// slot N, widget N or xy X Y
+        /// slot N, widget N, part ID or xy X Y
         at: Vec<String>,
         #[arg(long)]
         revision: Option<i64>,
@@ -524,12 +524,13 @@ fn usage(message: impl Into<String>) -> Error {
 enum Spot {
     Slot(i32),
     Widget(i32),
+    Part(String),
     Xy([f64; 2]),
 }
 
 fn spots(words: &[String]) -> Result<Vec<Spot>, Error> {
     fn number<T: std::str::FromStr>(word: Option<&String>) -> Result<T, Error> {
-        word.and_then(|w| w.parse().ok()).ok_or_else(|| usage("expected slot N, widget N or xy X Y"))
+        word.and_then(|w| w.parse().ok()).ok_or_else(|| usage("expected slot N, widget N, part ID or xy X Y"))
     }
     let mut out = vec![];
     let mut words = words.iter();
@@ -537,18 +538,20 @@ fn spots(words: &[String]) -> Result<Vec<Spot>, Error> {
         out.push(match kind.as_str() {
             "slot" => Spot::Slot(number(words.next())?),
             "widget" => Spot::Widget(number(words.next())?),
+            "part" => Spot::Part(number(words.next())?),
             "xy" => Spot::Xy([number(words.next())?, number(words.next())?]),
-            _ => return Err(usage("expected slot N, widget N or xy X Y")),
+            _ => return Err(usage("expected slot N, widget N, part ID or xy X Y")),
         });
     }
     Ok(out)
 }
 
 fn put(act: &mut Act, words: &[String]) -> Result<(), Error> {
-    let [spot] = spots(words)?.try_into().map_err(|_| usage("expected one of slot N, widget N or xy X Y"))?;
+    let [spot] = spots(words)?.try_into().map_err(|_| usage("expected one of slot N, widget N, part ID or xy X Y"))?;
     match spot {
         Spot::Slot(n) => act.slot = Some(n),
         Spot::Widget(n) => act.widget = Some(n),
+        Spot::Part(id) => act.part = Some(id),
         Spot::Xy(xy) => act.xy = Some(xy),
     }
     Ok(())
@@ -705,12 +708,12 @@ fn to_request(verb: Verb) -> Result<Request, Error> {
             match from {
                 Spot::Slot(n) => a.slot = Some(n),
                 Spot::Xy(xy) => a.xy = Some(xy),
-                Spot::Widget(_) => return Err(usage("drag between slots or xy coordinates")),
+                Spot::Widget(_) | Spot::Part(_) => return Err(usage("drag between slots or xy coordinates")),
             }
             match to {
                 Spot::Slot(n) => a.to_slot = Some(n),
                 Spot::Xy(xy) => a.to_xy = Some(xy),
-                Spot::Widget(_) => return Err(usage("drag between slots or xy coordinates")),
+                Spot::Widget(_) | Spot::Part(_) => return Err(usage("drag between slots or xy coordinates")),
             }
             (a.button, a.modifiers) = (buttons.button, held(buttons.hold));
             Request::Act(a)
@@ -867,6 +870,7 @@ mod tests {
             ("mcdev look -90 10", "mc_act", json!({"action": "look", "yaw": -90.0, "pitch": 10.0})),
             ("mcdev look --at -1 65 2", "mc_act", json!({"action": "look", "pos": [-1, 65, 2]})),
             ("mcdev click slot 3 --revision 7 --hold shift", "mc_act", json!({"action": "click", "slot": 3, "revision": 7, "modifiers": ["shift"]})),
+            ("mcdev hover part mod:energy --revision 7", "mc_act", json!({"action": "hover", "part": "mod:energy", "revision": 7})),
             ("mcdev drag slot 3 slot 10 --revision 7", "mc_act", json!({"action": "drag", "slot": 3, "to_slot": 10, "revision": 7})),
             ("mcdev scroll -1", "mc_act", json!({"action": "scroll", "amount": -1.0})),
             ("mcdev hotbar 2", "mc_act", json!({"action": "key", "key": "key.hotbar.2"})),

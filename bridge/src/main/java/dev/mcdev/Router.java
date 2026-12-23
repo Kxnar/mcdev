@@ -38,6 +38,10 @@ public final class Router {
 		client = side;
 	}
 
+	static boolean hasClient() {
+		return client != null;
+	}
+
 	static GameThread clientThread() {
 		return client().thread();
 	}

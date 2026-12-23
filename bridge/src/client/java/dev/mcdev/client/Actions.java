@@ -58,11 +58,11 @@ final class Actions {
 			case PLACE -> args.only("pos", "face", "modifiers");
 			case INTERACT -> args.only("pos", "face", "uuid", "modifiers");
 			case KEY -> args.only("key", "ticks", "modifiers", "revision");
-			case CLICK -> args.only("slot", "widget", "xy", "revision", "button", "modifiers", "double");
+			case CLICK -> args.only("slot", "widget", "part", "xy", "revision", "button", "modifiers", "double");
 			case TYPE -> args.only("text", "revision");
-			case HOVER -> args.only("slot", "widget", "xy", "revision");
+			case HOVER -> args.only("slot", "widget", "part", "xy", "revision");
 			case DRAG -> args.only("slot", "xy", "to_slot", "to_xy", "revision", "button", "modifiers");
-			case SCROLL -> args.only("amount", "slot", "widget", "xy", "revision", "modifiers");
+			case SCROLL -> args.only("amount", "slot", "widget", "part", "xy", "revision", "modifiers");
 			case DIG -> args.only("pos", "face");
 			case GOTO -> args.only("pos", "sprint");
 			case FOLLOW -> args.only("uuid", "ticks", "sprint");
@@ -455,11 +455,23 @@ final class Actions {
 		});
 	}
 
-	private static double[] locate(Args args, Screen screen, String slot, String widget, String xy) {
-		int ways = (args.has(slot) ? 1 : 0) + (widget != null && args.has(widget) ? 1 : 0) + (args.has(xy) ? 1 : 0);
-		if (ways != 1) throw Failure.badRequest("name one of " + slot + (widget == null ? "" : ", " + widget) + " or " + xy);
+	/** Whether the request points at something on the screen. */
+	private static boolean aimed(Args args) {
+		return args.has("slot") || args.has("widget") || args.has("part") || args.has("xy");
+	}
+
+	private static double[] locate(Args args, Screen screen) {
+		int ways = 0;
+		for (String way : new String[] {"slot", "widget", "part", "xy"}) if (args.has(way)) ways++;
+		if (ways != 1) throw Failure.badRequest("name one of slot, widget, part or xy");
+		if (args.has("widget")) return Screens.widgetCentre(screen, args.integer("widget", 0, 100_000));
+		if (args.has("part")) return Parts.centre(screen, args.string("part"));
+		return locate(args, screen, "slot", "xy");
+	}
+
+	private static double[] locate(Args args, Screen screen, String slot, String xy) {
+		if (args.has(slot) == args.has(xy)) throw Failure.badRequest("name one of " + slot + " or " + xy);
 		if (args.has(slot)) return Screens.slotCentre(screen, args.integer(slot, 0, 100_000));
-		if (widget != null && args.has(widget)) return Screens.widgetCentre(screen, args.integer(widget, 0, 100_000));
 		double[] point = args.numbers(xy, 2, 0, 100_000);
 		if (point[0] >= screen.width || point[1] >= screen.height) throw Failure.badRequest(xy + " is outside the " + screen.width + "x" + screen.height + " GUI");
 		return point;
@@ -476,7 +488,7 @@ final class Actions {
 	}
 
 	private static double[] pointAt(Call call, long revision) {
-		double[] at = ClientBridge.TICK.run(call, () -> locate(call.args, Screens.require(revision), "slot", "widget", "xy"));
+		double[] at = ClientBridge.TICK.run(call, () -> locate(call.args, Screens.require(revision)));
 		point(call, revision, at);
 		return at;
 	}
@@ -540,7 +552,7 @@ final class Actions {
 		Path path = ClientBridge.TICK.run(call, () -> {
 			Screen screen = Screens.require(revision);
 			boolean emptyCursor = screen instanceof AbstractContainerScreen<?> container && container.getMenu().getCarried().isEmpty();
-			return new Path(locate(args, screen, "slot", null, "xy"), locate(args, screen, "to_slot", null, "to_xy"), args.has("slot") && args.has("to_slot") && emptyCursor);
+			return new Path(locate(args, screen, "slot", "xy"), locate(args, screen, "to_slot", "to_xy"), args.has("slot") && args.has("to_slot") && emptyCursor);
 		});
 		point(call, revision, path.from);
 		if (path.pickUp) {
@@ -575,7 +587,7 @@ final class Actions {
 		boolean onScreen = ClientBridge.TICK.run(call, () -> Minecraft.getInstance().gui.screen() != null);
 		if (onScreen) {
 			long revision = args.revision();
-			if (args.has("slot") || args.has("widget") || args.has("xy")) pointAt(call, revision);
+			if (aimed(args)) pointAt(call, revision);
 			ClientBridge.TICK.run(call, () -> {
 				Screens.require(revision);
 				Input.scroll(amount);
@@ -584,7 +596,7 @@ final class Actions {
 			return screenResult(call, out -> {
 			});
 		}
-		if (args.has("slot") || args.has("widget") || args.has("xy")) throw new Failure("no_screen", "no screen is open");
+		if (aimed(args)) throw new Failure("no_screen", "no screen is open");
 		ClientBridge.TICK.run(call, () -> {
 			free();
 			Input.scroll(amount);
