@@ -338,10 +338,14 @@ enum Verb {
         #[command(subcommand)]
         what: Files,
     },
-    /// Values a mod exposes: tweak list, tweak set ID VALUE, tweak reset [ID]
+    /// Values a mod exposes: tweak list, tweak ID VALUE, tweak reset [ID]
+    #[command(args_conflicts_with_subcommands = true, arg_required_else_help = true)]
     Tweak {
         #[command(subcommand)]
-        what: TweakVerb,
+        what: Option<TweakVerb>,
+        #[arg(requires = "value")]
+        id: Option<String>,
+        value: Option<String>,
     },
     /// Serve the same operations as MCP tools over stdio
     Mcp,
@@ -484,7 +488,6 @@ enum Files {
 #[derive(Subcommand)]
 enum TweakVerb {
     List,
-    Set { id: String, value: String },
     Reset { id: Option<String> },
 }
 
@@ -753,13 +756,13 @@ fn to_request(verb: Verb) -> Result<Request, Error> {
         Verb::Highlight { pos, entity, seconds, .. } => shot(ShotAction::Highlight, |s| (s.pos, s.uuid, s.seconds) = (pos.get(), entity, seconds)),
         Verb::Reload { what: Files::Assets { id } } => reload(ReloadAction::Assets, Some(id), None),
         Verb::Reload { what: Files::Data { id } } => reload(ReloadAction::Data, Some(id), None),
-        Verb::Tweak { what: TweakVerb::List } => reload(ReloadAction::TweakList, None, None),
-        Verb::Tweak { what: TweakVerb::Set { id, value } } => {
+        Verb::Tweak { what: Some(TweakVerb::List), .. } => reload(ReloadAction::TweakList, None, None),
+        Verb::Tweak { what: Some(TweakVerb::Reset { id }), .. } => reload(ReloadAction::TweakReset, id, None),
+        Verb::Tweak { what: None, id, value } => {
             // 40 and true are values of their own. Anything else is text.
-            let value = serde_json::from_str(&value).ok().filter(|v: &Value| v.is_number() || v.is_boolean()).unwrap_or(json!(value));
-            reload(ReloadAction::TweakSet, Some(id), Some(value))
+            let value = value.map(|v| serde_json::from_str(&v).ok().filter(|v: &Value| v.is_number() || v.is_boolean()).unwrap_or(json!(v)));
+            reload(ReloadAction::TweakSet, id, value)
         }
-        Verb::Tweak { what: TweakVerb::Reset { id } } => reload(ReloadAction::TweakReset, id, None),
         Verb::Mcp => unreachable!(),
     })
 }
@@ -875,7 +878,7 @@ mod tests {
             ("mcdev shot --crop 0 0 320 180", "mc_screenshot", json!({"action": "shot", "crop": [0, 0, 320, 180]})),
             ("mcdev hitboxes on", "mc_screenshot", json!({"action": "hitboxes", "on": true})),
             ("mcdev highlight --clear", "mc_screenshot", json!({"action": "clear_highlights"})),
-            ("mcdev tweak set example:crusher.speed 40", "mc_reload", json!({"action": "tweak_set", "id": "example:crusher.speed", "value": 40})),
+            ("mcdev tweak example:crusher.speed 40", "mc_reload", json!({"action": "tweak_set", "id": "example:crusher.speed", "value": 40})),
         ] {
             let request = parse(line);
             assert_eq!((request.tool(), request.args()), (tool, args.clone()), "{line}");

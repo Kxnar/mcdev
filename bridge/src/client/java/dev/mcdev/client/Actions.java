@@ -370,7 +370,7 @@ final class Actions {
 			LocalPlayer player = minecraft.player;
 			Entity target = leader == null ? null : minecraft.level.getEntity(leader);
 			if (leader != null && (target == null || target.isRemoved())) return "target_lost";
-			if (++passed[0] > ticks) return "arrived";
+			if (++passed[0] > ticks) return "followed";
 			Vec3 goal = target == null ? Vec3.atBottomCenterOf(pos) : target.position();
 			Vec3 way = goal.subtract(player.position());
 			double distance = Math.sqrt(way.x * way.x + way.z * way.z);
@@ -403,7 +403,10 @@ final class Actions {
 			JsonObject out = dispatched();
 			out.addProperty("outcome", outcome);
 			out.add("position", Reads.vec(ClientBridge.inWorld().player.position()));
-			if (!outcome.equals("arrived")) throw new Failure(outcome, "the walk stopped: " + outcome.replace('_', ' '), out);
+			if (leader != null && Minecraft.getInstance().level.getEntity(leader) instanceof Entity target) {
+				out.addProperty("distance", World.round(target.distanceTo(ClientBridge.inWorld().player)));
+			}
+			if (!outcome.equals("arrived") && !outcome.equals("followed")) throw new Failure(outcome, "the walk stopped: " + outcome.replace('_', ' '), out);
 			return out;
 		});
 	}

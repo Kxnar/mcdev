@@ -98,7 +98,7 @@ args!(Act {
     yaw: f32,
     pitch: f32,
     direction: Direction,
-    /// Client ticks to hold an input, 1 to 1200. With follow, how long to follow.
+    /// Client ticks to hold an input, 1 to 1200. With follow, how long to follow, 200 by default.
     ticks: u32,
     /// Hold sprint while moving.
     sprint: bool,

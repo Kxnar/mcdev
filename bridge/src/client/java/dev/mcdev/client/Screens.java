@@ -15,6 +15,7 @@ import dev.mcdev.Failure;
 import dev.mcdev.Reads;
 import dev.mcdev.World;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.components.AbstractButton;
 import net.minecraft.client.gui.components.AbstractWidget;
 import net.minecraft.client.gui.components.Checkbox;
 import net.minecraft.client.gui.components.EditBox;
@@ -163,6 +164,16 @@ public final class Screens {
 			visitor.visit(widget, depth);
 			if (widget instanceof ContainerEventHandler container && !(widget instanceof SlotGroup)) walk(container.children(), depth + 1, visitor);
 		}
+	}
+
+	/** Whether the screen offers a choice, with nothing drawn over it. */
+	static boolean hasButtons() {
+		Minecraft minecraft = Minecraft.getInstance();
+		Screen screen = minecraft.gui.screen();
+		if (screen == null || minecraft.gui.overlay() != null) return false;
+		boolean[] found = {false};
+		walk(screen.children(), 0, (widget, depth) -> found[0] |= widget instanceof AbstractButton button && button.isActive());
+		return found[0];
 	}
 
 	static List<SlotWidget> slots(Screen screen) {

@@ -24,7 +24,7 @@ final class DataReload {
 	static JsonObject reload(Call call) {
 		Identifier id = call.args.id("id");
 		String folder = id.getPath().split("/", 2)[0];
-		if (!RELOADABLE.contains(folder)) throw new Failure("restart_required", folder + " data is only read at startup");
+		if (!RELOADABLE.contains(folder)) throw new Failure("restart_required", "/reload does not cover " + folder + " files");
 		boolean merged = folder.equals("tags");
 		boolean recipe = folder.equals("recipe") && id.getPath().endsWith(".json");
 

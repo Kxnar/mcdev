@@ -3,6 +3,7 @@ package dev.mcdev.client;
 import java.util.List;
 import java.util.Optional;
 import java.util.OptionalLong;
+import java.util.concurrent.TimeUnit;
 
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
@@ -41,6 +42,8 @@ import net.minecraft.world.level.levelgen.presets.WorldPresets;
 public final class ClientBridge implements ClientModInitializer, ClientSide {
 	private static final int READY_CHUNK_RADIUS = 2;
 	private static final int READY_FRAMES = 10;
+	/** How long a screen with buttons may stay up during startup before it counts as a question. */
+	private static final long QUESTION_NANOS = TimeUnit.SECONDS.toNanos(3);
 
 	static final GameThread TICK = new GameThread("client", Minecraft::getInstance);
 	static final GameThread FRAME = new GameThread("render", Minecraft::getInstance);
@@ -76,7 +79,9 @@ public final class ClientBridge implements ClientModInitializer, ClientSide {
 	}
 
 	public static void leaving() {
-		if (!Bridge.ACTIVE) return;
+		Minecraft minecraft = Minecraft.getInstance();
+		// The game also takes this path from the title screen, on its way into a world.
+		if (!Bridge.ACTIVE || minecraft.level == null && minecraft.getSingleplayerServer() == null) return;
 		Input.releaseAll();
 		View.reset();
 		Tweaks.restoreAll(true);
@@ -145,10 +150,19 @@ public final class ClientBridge implements ClientModInitializer, ClientSide {
 		// while the terrain around the camera, which is meshed in the background, gets drawn.
 		String[] missing = {"the client is still starting"};
 		int[] frames = {0};
+		long[] asked = {-1, 0};
 		FRAME.await(call, () -> missing[0], () -> {
 			missing[0] = missing();
 			if (missing[0] != null) {
 				frames[0] = 0;
+				if (!Screens.hasButtons()) {
+					asked[0] = -1;
+				} else if (asked[0] != Screens.revision()) {
+					asked[0] = Screens.revision();
+					asked[1] = System.nanoTime();
+				} else if (System.nanoTime() - asked[1] > QUESTION_NANOS) {
+					throw new Failure("screen_waiting", missing[0] + " and it waits for a choice. Read tree and click one", Screens.describe(Minecraft.getInstance().gui.screen()));
+				}
 				return null;
 			}
 			missing[0] = "the terrain is still being drawn";
