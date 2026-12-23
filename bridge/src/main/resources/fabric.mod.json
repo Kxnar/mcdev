@@ -1,0 +1,24 @@
+{
+	"schemaVersion": 1,
+	"id": "mcdev",
+	"version": "${version}",
+	"name": "mcdev bridge",
+	"description": "Development-only access to a running game. Never ship this.",
+	"license": "UNLICENSED",
+	"environment": "*",
+	"entrypoints": {
+		"main": ["dev.mcdev.Bridge"],
+		"client": ["dev.mcdev.client.ClientBridge"],
+		"server": ["dev.mcdev.Bridge"]
+	},
+	"mixins": [
+		"mcdev.mixins.json",
+		{ "config": "mcdev.client.mixins.json", "environment": "client" }
+	],
+	"accessWidener": "mcdev.accesswidener",
+	"depends": {
+		"fabricloader": ">=0.20.1",
+		"minecraft": "~26.4.1",
+		"java": ">=25"
+	}
+}

@@ -1,0 +1,597 @@
+package dev.mcdev.client;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.UUID;
+import java.util.function.Predicate;
+import java.util.function.Supplier;
+
+import com.google.gson.JsonArray;
+import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
+import com.mojang.blaze3d.platform.InputConstants;
+import dev.mcdev.Args;
+import dev.mcdev.Call;
+import dev.mcdev.Failure;
+import dev.mcdev.Reads;
+import dev.mcdev.World;
+import net.minecraft.client.KeyMapping;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.Options;
+import net.minecraft.client.gui.screens.Screen;
+import net.minecraft.client.gui.screens.inventory.AbstractContainerScreen;
+import net.minecraft.client.player.LocalPlayer;
+import net.minecraft.commands.arguments.blocks.BlockStateParser;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.entity.Entity;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.phys.HitResult;
+import net.minecraft.world.phys.Vec3;
+
+/** Player and screen input. Each action runs on its request's thread and touches the game in short steps. */
+final class Actions {
+	private static final int MAX_TICKS = 1200;
+	/** How long an aimed press may wait for the game to act on it, in ticks. */
+	private static final int FIRE_TICKS = 20;
+	private static final double ARRIVED = 0.35, FOLLOW_DISTANCE = 2;
+
+	private enum Action { LOOK, MOVE, USE, ATTACK, PLACE, INTERACT, KEY, CLICK, TYPE, HOVER, DRAG, SCROLL, DIG, GOTO, FOLLOW }
+
+	private enum Way { FORWARD, BACK, LEFT, RIGHT, JUMP, SNEAK }
+
+	private enum Button { LEFT, RIGHT, MIDDLE }
+
+	private Actions() {
+	}
+
+	static JsonElement act(Call call) {
+		Args args = call.args;
+		Action action = args.choice("action", Action.class, null);
+		switch (action) {
+			case LOOK -> args.only("yaw", "pitch", "pos", "face", "uuid");
+			case MOVE -> args.only("direction", "ticks", "sprint");
+			case USE -> args.only("ticks", "modifiers");
+			case ATTACK -> args.only("ticks", "modifiers", "uuid", "pos", "face");
+			case PLACE -> args.only("pos", "face", "modifiers");
+			case INTERACT -> args.only("pos", "face", "uuid", "modifiers");
+			case KEY -> args.only("key", "ticks", "modifiers", "revision");
+			case CLICK -> args.only("slot", "widget", "xy", "revision", "button", "modifiers", "double");
+			case TYPE -> args.only("text", "revision");
+			case HOVER -> args.only("slot", "widget", "xy", "revision");
+			case DRAG -> args.only("slot", "xy", "to_slot", "to_xy", "revision", "button", "modifiers");
+			case SCROLL -> args.only("amount", "slot", "widget", "xy", "revision", "modifiers");
+			case DIG -> args.only("pos", "face");
+			case GOTO -> args.only("pos", "sprint");
+			case FOLLOW -> args.only("uuid", "ticks", "sprint");
+		}
+		try (Held held = new Held()) {
+			if (args.has("modifiers")) hold(call, held);
+			JsonObject out = switch (action) {
+				case LOOK -> look(call);
+				case MOVE -> move(call, held);
+				case USE -> press(call, held, false, null, args.integer("ticks", 1, MAX_TICKS, 1));
+				case ATTACK -> attack(call, held);
+				case PLACE -> place(call, held);
+				case INTERACT -> interact(call, held);
+				case KEY -> key(call, held);
+				case CLICK -> click(call, held);
+				case TYPE -> type(call);
+				case HOVER -> hover(call);
+				case DRAG -> drag(call, held);
+				case SCROLL -> scroll(call);
+				case DIG -> dig(call, held);
+				case GOTO -> walk(call, held, null);
+				case FOLLOW -> walk(call, held, Reads.parseUuid(args.string("uuid")));
+			};
+			// Let the server handle what was sent, so the caller's next read shows its effect.
+			if (World.loaded()) World.THREAD.next(call, 2);
+			return out;
+		}
+	}
+
+	private static void hold(Call call, Held held) {
+		JsonElement list = call.args.element("modifiers");
+		if (!list.isJsonArray() || list.getAsJsonArray().size() > 8) throw Failure.badRequest("modifiers must be a short list of keys");
+		ClientBridge.TICK.run(call, () -> {
+			List<InputConstants.Key> keys = new ArrayList<>();
+			for (JsonElement name : list.getAsJsonArray()) keys.add(Input.named(name.getAsString()));
+			keys.forEach(held::press);
+			return true;
+		});
+		// Crouching and similar take a tick to reach the player.
+		ClientBridge.TICK.next(call, 2);
+	}
+
+	// The player.
+
+	/** The player, if nothing stands between it and the world. */
+	private static Minecraft free() {
+		Minecraft minecraft = ClientBridge.inWorld();
+		if (minecraft.gui.screen() != null) {
+			JsonObject detail = new JsonObject();
+			detail.add("screen", Screens.describe(minecraft.gui.screen()));
+			throw new Failure("screen_open", "close the open screen first, for example with key escape", detail);
+		}
+		if (minecraft.gui.overlay() != null) throw new Failure("not_ready", "resources are loading");
+		return minecraft;
+	}
+
+	/** Waits until client and server agree on where the player is, what it holds and the block concerned. */
+	private static void settle(Call call, BlockPos pos) {
+		ClientBridge.TICK.run(call, Actions::free);
+		record Server(boolean teleporting, ItemStack held, BlockState state) {
+		}
+		String[] wrong = {"the player"};
+		Supplier<Failure> mismatch = () -> new Failure("desync", "client and server still disagree about " + wrong[0] + ", nothing was done");
+		while (true) {
+			if (call.remainingNanos() <= 0) throw mismatch.get();
+			Server server = World.THREAD.run(call, () -> {
+				ServerPlayer player = World.player();
+				if (pos != null) World.requireLoaded(player.level(), pos);
+				return new Server(player.connection.awaitingPositionFromClient != null, player.getMainHandItem().copy(), pos == null ? null : player.level().getBlockState(pos));
+			});
+			String difference = ClientBridge.TICK.run(call, () -> {
+				Minecraft minecraft = free();
+				if (server.teleporting) return "the player's position after a teleport";
+				if (!ItemStack.matches(server.held, minecraft.player.getMainHandItem())) return "the held item";
+				if (pos != null && minecraft.level.getBlockState(pos) != server.state) return "the block at " + pos.toShortString();
+				return "";
+			});
+			if (difference.isEmpty()) return;
+			wrong[0] = difference;
+			try {
+				ClientBridge.TICK.next(call, 1);
+			} catch (Failure e) {
+				if (e.code.equals("timeout")) throw mismatch.get();
+				throw e;
+			}
+		}
+	}
+
+	private static JsonObject dispatched() {
+		JsonObject out = new JsonObject();
+		out.addProperty("dispatched", true);
+		return out;
+	}
+
+	private static Direction face(Args args) {
+		if (!args.has("face")) return null;
+		Direction face = Direction.byName(args.string("face"));
+		if (face == null) throw Failure.badRequest("unknown face " + args.string("face"));
+		return face;
+	}
+
+	private static JsonObject look(Call call) {
+		Args args = call.args;
+		int ways = (args.has("pos") ? 1 : 0) + (args.has("uuid") ? 1 : 0) + (args.has("yaw") || args.has("pitch") ? 1 : 0);
+		if (ways != 1) throw Failure.badRequest("look needs pos, uuid, or yaw and pitch");
+		BlockPos pos = args.has("pos") ? args.pos("pos") : null;
+		UUID uuid = args.has("uuid") ? Reads.parseUuid(args.string("uuid")) : null;
+		settle(call, pos);
+		ClientBridge.TICK.run(call, () -> {
+			Minecraft minecraft = free();
+			LocalPlayer player = minecraft.player;
+			if (pos != null) {
+				// Looking works at any distance, so fall back to the middle of the block.
+				try {
+					Aim.block(minecraft, pos, face(args));
+				} catch (Failure e) {
+					if (args.has("face")) throw e;
+					Aim.at(player, Vec3.atCenterOf(pos));
+				}
+			} else if (uuid != null) {
+				Entity entity = Aim.find(minecraft, uuid);
+				Aim.at(player, entity.getBoundingBox().getCenter());
+			} else {
+				Aim.turn(player, args.number("yaw", -360, 360, player.getYRot()), args.number("pitch", -90, 90, player.getXRot()));
+			}
+			return true;
+		});
+		ClientBridge.TICK.next(call, 1);
+		return ClientBridge.TICK.run(call, () -> {
+			Minecraft minecraft = ClientBridge.inWorld();
+			minecraft.pick(1.0F);
+			JsonObject out = dispatched();
+			out.addProperty("yaw", World.round(net.minecraft.util.Mth.wrapDegrees(minecraft.player.getYRot())));
+			out.addProperty("pitch", World.round(minecraft.player.getXRot()));
+			out.add("target", Observe.hit(minecraft.hitResult));
+			return out;
+		});
+	}
+
+	private static KeyMapping mapping(Options options, Way way) {
+		return switch (way) {
+			case FORWARD -> options.keyUp;
+			case BACK -> options.keyDown;
+			case LEFT -> options.keyLeft;
+			case RIGHT -> options.keyRight;
+			case JUMP -> options.keyJump;
+			case SNEAK -> options.keyShift;
+		};
+	}
+
+	private static JsonObject move(Call call, Held held) {
+		Way way = call.args.choice("direction", Way.class, null);
+		int ticks = call.args.integer("ticks", 1, MAX_TICKS, 20);
+		boolean sprint = call.args.flag("sprint", false);
+		settle(call, null);
+		Vec3 from = ClientBridge.TICK.run(call, () -> {
+			Minecraft minecraft = free();
+			if (sprint) held.press(Input.bound(minecraft.options.keySprint));
+			held.press(Input.bound(mapping(minecraft.options, way)));
+			return minecraft.player.position();
+		});
+		ClientBridge.TICK.next(call, ticks);
+		held.close();
+		return ClientBridge.TICK.run(call, () -> {
+			JsonObject out = dispatched();
+			out.addProperty("ticks", ticks);
+			out.add("from", Reads.vec(from));
+			out.add("position", Reads.vec(ClientBridge.inWorld().player.position()));
+			return out;
+		});
+	}
+
+	/** Presses use or attack, checking the target at the moment the game acts on it. A null aim accepts whatever is there. */
+	private static JsonObject press(Call call, Held held, boolean attack, Supplier<Predicate<HitResult>> aim, int ticks) {
+		if (aim == null) settle(call, null);
+		if (attack) {
+			ClientBridge.TICK.await(call, () -> "the player is still recovering from its last attack", () -> free().missTime <= 0 ? Boolean.TRUE : null);
+		}
+		Input.Shot shot = ClientBridge.TICK.run(call, () -> {
+			Minecraft minecraft = free();
+			if (!attack && minecraft.player.isUsingItem()) throw new Failure("busy", "the player is already using an item");
+			Input.Shot next = new Input.Shot(aim == null ? hit -> true : aim.get());
+			Input.expect(next);
+			held.press(Input.bound(attack ? minecraft.options.keyAttack : minecraft.options.keyUse));
+			return next;
+		});
+		int[] waited = {0};
+		ClientBridge.TICK.await(call, () -> "the game did not act on the input", () -> {
+			if (shot.hit != null) return true;
+			if (++waited[0] >= FIRE_TICKS) throw new Failure("not_dispatched", "the game ignored the input, for example because the item or player is busy");
+			return null;
+		});
+		if (shot.refused) {
+			JsonObject detail = new JsonObject();
+			detail.add("target", Observe.hit(shot.hit));
+			throw new Failure("target_moved", "something else came under the crosshair, nothing was done", detail);
+		}
+		if (ticks > 1) ClientBridge.TICK.next(call, ticks - 1);
+		held.close();
+		JsonObject out = dispatched();
+		out.add("target", Observe.hit(shot.hit));
+		return out;
+	}
+
+	private static JsonObject attack(Call call, Held held) {
+		Args args = call.args;
+		int ticks = args.integer("ticks", 1, MAX_TICKS, 1);
+		if (args.has("uuid")) {
+			UUID uuid = Reads.parseUuid(args.string("uuid"));
+			settle(call, null);
+			return press(call, held, true, () -> Aim.entity(Minecraft.getInstance(), uuid), ticks);
+		}
+		if (args.has("pos")) {
+			BlockPos pos = args.pos("pos");
+			settle(call, pos);
+			return press(call, held, true, () -> Aim.block(Minecraft.getInstance(), pos, face(args)), ticks);
+		}
+		return press(call, held, true, null, ticks);
+	}
+
+	private static JsonObject interact(Call call, Held held) {
+		Args args = call.args;
+		if (args.has("pos") == args.has("uuid")) throw Failure.badRequest("interact needs either pos or uuid");
+		if (args.has("uuid")) {
+			UUID uuid = Reads.parseUuid(args.string("uuid"));
+			settle(call, null);
+			return press(call, held, false, () -> Aim.entity(Minecraft.getInstance(), uuid), 1);
+		}
+		BlockPos pos = args.pos("pos");
+		settle(call, pos);
+		return press(call, held, false, () -> Aim.block(Minecraft.getInstance(), pos, face(args)), 1);
+	}
+
+	private static JsonObject place(Call call, Held held) {
+		BlockPos pos = call.args.pos("pos");
+		Direction face = face(call.args);
+		settle(call, pos);
+		return press(call, held, false, () -> {
+			Minecraft minecraft = Minecraft.getInstance();
+			if (minecraft.player.getMainHandItem().isEmpty()) throw new Failure("empty_hand", "the main hand is empty, select an item first");
+			return Aim.support(minecraft, pos, face);
+		}, 1);
+	}
+
+	private static JsonObject dig(Call call, Held held) {
+		BlockPos pos = call.args.pos("pos");
+		settle(call, pos);
+		BlockState before = ClientBridge.TICK.run(call, () -> {
+			Minecraft minecraft = free();
+			BlockState state = minecraft.level.getBlockState(pos);
+			if (!minecraft.player.hasInfiniteMaterials() && state.getDestroyProgress(minecraft.player, minecraft.level, pos) <= 0) {
+				throw new Failure("unbreakable", BlockStateParser.serialize(state) + " cannot be mined");
+			}
+			return state;
+		});
+		Predicate<HitResult> onBlock = Aim.onBlock(pos, null);
+		long[] start = {0};
+		ClientBridge.TICK.await(call, () -> "the player is still recovering from its last attack", () -> free().missTime <= 0 ? Boolean.TRUE : null);
+		ClientBridge.TICK.run(call, () -> {
+			Minecraft minecraft = free();
+			start[0] = minecraft.level.getGameTime();
+			Input.expect(new Input.Shot(Aim.block(minecraft, pos, face(call.args))));
+			held.press(Input.bound(minecraft.options.keyAttack));
+			return true;
+		});
+		int[] lost = {0};
+		long ticks = ClientBridge.TICK.await(call, () -> pos.toShortString() + " did not break in time", () -> {
+			Minecraft minecraft = free();
+			if (minecraft.level.getBlockState(pos) != before) return minecraft.level.getGameTime() - start[0];
+			lost[0] = onBlock.test(minecraft.hitResult) ? 0 : lost[0] + 1;
+			if (lost[0] > 5) throw new Failure("target_lost", "the crosshair left " + pos.toShortString() + ", now on " + Observe.hit(minecraft.hitResult));
+			return null;
+		});
+		held.close();
+		World.THREAD.next(call, 2);
+		return World.THREAD.run(call, () -> {
+			BlockState now = World.player().level().getBlockState(pos);
+			JsonObject out = dispatched();
+			// The client predicts breaking. Only the server's answer counts.
+			out.addProperty("broken", now != before);
+			out.addProperty("block", BlockStateParser.serialize(now));
+			out.addProperty("ticks", ticks);
+			return out;
+		});
+	}
+
+	// Walking.
+
+	private static JsonObject walk(Call call, Held held, UUID leader) {
+		Args args = call.args;
+		BlockPos pos = leader == null ? args.pos("pos") : null;
+		int ticks = leader == null ? Integer.MAX_VALUE : args.integer("ticks", 1, 72_000, 200);
+		boolean sprint = args.flag("sprint", false);
+		settle(call, null);
+		InputConstants.Key forward = ClientBridge.TICK.run(call, () -> {
+			if (sprint) held.press(Input.bound(free().options.keySprint));
+			return Input.bound(free().options.keyUp);
+		});
+		boolean[] walking = {false};
+		double[] best = {Double.MAX_VALUE};
+		int[] stuck = {0}, passed = {0};
+		Supplier<String> late = () -> "the walk did not finish in time" + (walking[0] ? "" : " and the player was standing still");
+		String outcome = ClientBridge.TICK.await(call, late, () -> {
+			Minecraft minecraft = free();
+			LocalPlayer player = minecraft.player;
+			Entity target = leader == null ? null : minecraft.level.getEntity(leader);
+			if (leader != null && (target == null || target.isRemoved())) return "target_lost";
+			if (++passed[0] > ticks) return "arrived";
+			Vec3 goal = target == null ? Vec3.atBottomCenterOf(pos) : target.position();
+			Vec3 way = goal.subtract(player.position());
+			double distance = Math.sqrt(way.x * way.x + way.z * way.z);
+			boolean near = distance < (target == null ? ARRIVED : FOLLOW_DISTANCE);
+			if (near && target == null) return Math.abs(way.y) < 1 ? "arrived" : "wrong_height";
+			if (near == walking[0]) {
+				walking[0] = !near;
+				if (near) held.release(forward);
+				else held.press(forward);
+			}
+			if (near) {
+				stuck[0] = 0;
+				best[0] = Double.MAX_VALUE;
+				return null;
+			}
+			if (target != null && distance > best[0] + 0.5) best[0] = distance;
+			Aim.turn(player, Math.toDegrees(Math.atan2(way.z, way.x)) - 90, 0);
+			if (distance < best[0] - 0.02) {
+				best[0] = distance;
+				stuck[0] = 0;
+			} else if (++stuck[0] > 15) {
+				return "obstructed";
+			}
+			Vec3 step = new Vec3(way.x, 0, way.z).normalize().scale(Math.min(0.7, distance));
+			if (player.onGround() && !ground(minecraft, player, step)) return "drop_ahead";
+			return null;
+		});
+		held.close();
+		return ClientBridge.TICK.run(call, () -> {
+			JsonObject out = dispatched();
+			out.addProperty("outcome", outcome);
+			out.add("position", Reads.vec(ClientBridge.inWorld().player.position()));
+			if (!outcome.equals("arrived")) throw new Failure(outcome, "the walk stopped: " + outcome.replace('_', ' '), out);
+			return out;
+		});
+	}
+
+	/** Whether the player would land within three blocks after this step. */
+	private static boolean ground(Minecraft minecraft, LocalPlayer player, Vec3 step) {
+		return !minecraft.level.noCollision(player, player.getBoundingBox().move(step).expandTowards(0, -3, 0));
+	}
+
+	// Keys and screens.
+
+	private static JsonObject key(Call call, Held held) {
+		String name = call.args.string("key");
+		int ticks = call.args.integer("ticks", 1, MAX_TICKS, 1);
+		InputConstants.Key key = ClientBridge.TICK.run(call, () -> {
+			if (call.args.has("revision")) Screens.requireRevision(call.args.revision());
+			InputConstants.Key found = Input.named(name);
+			held.press(found);
+			return found;
+		});
+		ClientBridge.TICK.next(call, ticks);
+		held.close();
+		return screenResult(call, out -> out.addProperty("key", key.getName()));
+	}
+
+	private static JsonObject type(Call call) {
+		String text = call.args.string("text");
+		ClientBridge.TICK.run(call, () -> {
+			if (Minecraft.getInstance().gui.screen() == null) throw new Failure("no_screen", "no screen is open to type into");
+			if (call.args.has("revision")) Screens.requireRevision(call.args.revision());
+			Input.type(text);
+			return true;
+		});
+		return screenResult(call, out -> {
+		});
+	}
+
+	private static JsonObject screenResult(Call call, java.util.function.Consumer<JsonObject> more) {
+		Frames.next(call);
+		return ClientBridge.TICK.run(call, () -> {
+			JsonObject out = dispatched();
+			more.accept(out);
+			out.add("screen", Screens.describe(Minecraft.getInstance().gui.screen()));
+			out.addProperty("revision", Screens.revision());
+			return out;
+		});
+	}
+
+	private static double[] locate(Args args, Screen screen, String slot, String widget, String xy) {
+		int ways = (args.has(slot) ? 1 : 0) + (widget != null && args.has(widget) ? 1 : 0) + (args.has(xy) ? 1 : 0);
+		if (ways != 1) throw Failure.badRequest("name one of " + slot + (widget == null ? "" : ", " + widget) + " or " + xy);
+		if (args.has(slot)) return Screens.slotCentre(screen, args.integer(slot, 0, 100_000));
+		if (widget != null && args.has(widget)) return Screens.widgetCentre(screen, args.integer(widget, 0, 100_000));
+		double[] point = args.numbers(xy, 2, 0, 100_000);
+		if (point[0] >= screen.width || point[1] >= screen.height) throw Failure.badRequest(xy + " is outside the " + screen.width + "x" + screen.height + " GUI");
+		return point;
+	}
+
+	private static void point(Call call, long revision, double[] at) {
+		ClientBridge.TICK.run(call, () -> {
+			Screens.require(revision);
+			Input.point(at[0], at[1]);
+			return true;
+		});
+		// Widgets notice the pointer while drawing.
+		Frames.next(call);
+	}
+
+	private static double[] pointAt(Call call, long revision) {
+		double[] at = ClientBridge.TICK.run(call, () -> locate(call.args, Screens.require(revision), "slot", "widget", "xy"));
+		point(call, revision, at);
+		return at;
+	}
+
+	private static java.util.function.Consumer<JsonObject> at(double[] point) {
+		return out -> {
+			JsonArray xy = new JsonArray();
+			xy.add(World.round(point[0]));
+			xy.add(World.round(point[1]));
+			out.add("at", xy);
+		};
+	}
+
+	private static JsonObject hover(Call call) {
+		double[] at = pointAt(call, call.args.revision());
+		return screenResult(call, at(at));
+	}
+
+	private static InputConstants.Key button(Args args) {
+		return Input.button(switch (args.choice("button", Button.class, Button.LEFT)) {
+			case LEFT -> 1;
+			case MIDDLE -> 2;
+			case RIGHT -> 3;
+		});
+	}
+
+	private static JsonObject click(Call call, Held held) {
+		long revision = call.args.revision();
+		InputConstants.Key button = button(call.args);
+		boolean twice = call.args.flag("double", false);
+		double[] at = pointAt(call, revision);
+		clickHere(call, held, revision, button, twice);
+		return screenResult(call, at(at));
+	}
+
+	private static void clickHere(Call call, Held held, long revision, InputConstants.Key button, boolean twice) {
+		ClientBridge.TICK.run(call, () -> {
+			Screens.require(revision);
+			Input.forgetLastClick();
+			held.press(button);
+			if (twice) {
+				held.release(button);
+				// A double click that replaced the screen must not land on the new one.
+				if (Screens.revision() == revision) held.press(button);
+			}
+			return true;
+		});
+		ClientBridge.TICK.next(call, 1);
+		ClientBridge.TICK.run(call, () -> {
+			held.release(button);
+			return true;
+		});
+	}
+
+	private static JsonObject drag(Call call, Held held) {
+		Args args = call.args;
+		long revision = args.revision();
+		InputConstants.Key button = button(args);
+		record Path(double[] from, double[] to, boolean pickUp) {
+		}
+		Path path = ClientBridge.TICK.run(call, () -> {
+			Screen screen = Screens.require(revision);
+			boolean emptyCursor = screen instanceof AbstractContainerScreen<?> container && container.getMenu().getCarried().isEmpty();
+			return new Path(locate(args, screen, "slot", null, "xy"), locate(args, screen, "to_slot", null, "to_xy"), args.has("slot") && args.has("to_slot") && emptyCursor);
+		});
+		point(call, revision, path.from);
+		if (path.pickUp) {
+			// In Minecraft pressing on a stack picks it up, and it stays on the cursor until the next click.
+			clickHere(call, held, revision, button, false);
+		} else {
+			ClientBridge.TICK.run(call, () -> {
+				Screens.require(revision);
+				Input.forgetLastClick();
+				held.press(button);
+				return true;
+			});
+		}
+		for (double part : new double[] {0.25, 0.5, 0.75, 1}) {
+			point(call, revision, new double[] {path.from[0] + (path.to[0] - path.from[0]) * part, path.from[1] + (path.to[1] - path.from[1]) * part});
+		}
+		if (path.pickUp) {
+			clickHere(call, held, revision, button(new Args(new JsonObject())), false);
+		} else {
+			ClientBridge.TICK.run(call, () -> {
+				Screens.require(revision);
+				held.release(button);
+				return true;
+			});
+		}
+		return screenResult(call, at(path.to));
+	}
+
+	private static JsonObject scroll(Call call) {
+		Args args = call.args;
+		double amount = args.number("amount", -100, 100);
+		boolean onScreen = ClientBridge.TICK.run(call, () -> Minecraft.getInstance().gui.screen() != null);
+		if (onScreen) {
+			long revision = args.revision();
+			if (args.has("slot") || args.has("widget") || args.has("xy")) pointAt(call, revision);
+			ClientBridge.TICK.run(call, () -> {
+				Screens.require(revision);
+				Input.scroll(amount);
+				return true;
+			});
+			return screenResult(call, out -> {
+			});
+		}
+		if (args.has("slot") || args.has("widget") || args.has("xy")) throw new Failure("no_screen", "no screen is open");
+		ClientBridge.TICK.run(call, () -> {
+			free();
+			Input.scroll(amount);
+			return true;
+		});
+		ClientBridge.TICK.next(call, 1);
+		return ClientBridge.TICK.run(call, () -> {
+			JsonObject out = dispatched();
+			out.addProperty("selected_slot", ClientBridge.inWorld().player.getInventory().getSelectedSlot());
+			return out;
+		});
+	}
+}

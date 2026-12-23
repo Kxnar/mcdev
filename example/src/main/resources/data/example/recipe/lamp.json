@@ -1,0 +1,16 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "category": "building",
+  "pattern": [
+    " G ",
+    "GEG",
+    " G "
+  ],
+  "key": {
+    "G": "minecraft:glass",
+    "E": "example:gem"
+  },
+  "result": {
+    "id": "example:lamp"
+  }
+}

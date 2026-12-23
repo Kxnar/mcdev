@@ -1,0 +1,20 @@
+{
+	"schemaVersion": 1,
+	"id": "example",
+	"version": "${version}",
+	"name": "Example",
+	"description": "An ordinary small mod to develop against.",
+	"license": "CC0-1.0",
+	"environment": "*",
+	"entrypoints": {
+		"main": ["example.Example"],
+		"client": ["example.client.ExampleClient"],
+		"mcdev:tweaks": ["example.DevTweaks"]
+	},
+	"depends": {
+		"fabricloader": ">=0.20.1",
+		"minecraft": "~26.4.1",
+		"java": ">=25",
+		"fabric-api": "*"
+	}
+}

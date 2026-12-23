@@ -1,0 +1,137 @@
+// Starts this checkout's Loom runs with the mcdev bridge, in a private directory:
+//   ./gradlew -I "$MCDEV_HOME/dev.gradle" runClient
+// It changes nothing in the project. Builds without -I are unaffected.
+
+import java.nio.channels.FileChannel
+import java.nio.channels.OverlappingFileLockException
+import java.nio.file.Files
+import java.nio.file.LinkOption
+import java.nio.file.Path
+import java.nio.file.StandardOpenOption
+import java.nio.file.attribute.PosixFilePermissions
+import java.security.MessageDigest
+
+/** Prepares the run directory just before the game starts. */
+class PrepareRun implements Action<Task>, Serializable {
+	String base, run, kind, project, name
+	List<String> resources
+
+	private static void makePrivate(Path dir) {
+		if (!Files.exists(dir, LinkOption.NOFOLLOW_LINKS)) {
+			Files.createDirectories(dir.parent)
+			Files.createDirectory(dir, PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString('rwx------')))
+		}
+		def open = PosixFilePermissions.toString(Files.getPosixFilePermissions(dir, LinkOption.NOFOLLOW_LINKS)).substring(3)
+		if (!Files.isDirectory(dir, LinkOption.NOFOLLOW_LINKS) || open != '------') {
+			throw new GradleException("mcdev: ${dir} must be a directory only you can access (chmod 700)")
+		}
+	}
+
+	void execute(Task task) {
+		def dir = Path.of(run)
+		makePrivate(Path.of(base))
+		makePrivate(Path.of(base, 'runs'))
+		makePrivate(dir)
+		if (dir.resolve('sock').toString().bytes.length > 107) {
+			throw new GradleException("mcdev: ${dir}/sock is too long for a socket, set a shorter MCDEV_DIR")
+		}
+		FileChannel.open(dir.resolve('lock'), StandardOpenOption.CREATE, StandardOpenOption.WRITE).withCloseable { file ->
+			def lock = null
+			try {
+				lock = file.tryLock()
+			} catch (OverlappingFileLockException ignored) {
+			}
+			if (lock == null) {
+				throw new GradleException("mcdev: a game already owns run '${name}' (${dir}). Stop it with 'mcdev stop', or set MCDEV_RUN to use another run")
+			}
+			try {
+				def game = dir.resolve(kind)
+				makePrivate(game)
+				Files.write(dir.resolve('resources'), resources)
+				kind == 'client' ? prepareClient(game) : prepareServer(game)
+			} finally {
+				lock.release()
+			}
+		}
+		println "mcdev: run '${name}' of ${project}"
+		println "mcdev: ${dir}"
+	}
+
+	private static void prepareClient(Path game) {
+		def options = game.resolve('options.txt')
+		// Only the options that would stop an unattended first start.
+		if (!Files.exists(options)) Files.writeString(options, 'onboardAccessibility:false\npauseOnLostFocus:false\n')
+	}
+
+	private static void prepareServer(Path game) {
+		def eula = new Properties()
+		def file = game.resolve('eula.txt')
+		if (Files.exists(file)) Files.newBufferedReader(file).withCloseable { eula.load(it) }
+		if (eula.getProperty('eula') != 'true') {
+			throw new GradleException("mcdev: Minecraft's server only starts once you have accepted its EULA, https://aka.ms/MinecraftEULA. If you do, put eula=true in ${file}")
+		}
+		def path = game.resolve('server.properties')
+		def settings = new Properties()
+		if (Files.exists(path)) Files.newBufferedReader(path).withCloseable { settings.load(it) }
+		// Reachable from this machine only, on a free port.
+		settings.putAll([
+			'server-ip': '127.0.0.1', 'server-port': '0', 'enable-rcon': 'false', 'enable-query': 'false',
+			'management-server-enabled': 'false', 'enable-status': 'false',
+			// Ticks without players, in the same flat world a client gets.
+			'pause-when-empty-seconds': '0', 'level-name': 'mcdev', 'level-type': 'minecraft:flat', 'level-seed': '0', 'generate-structures': 'false',
+			'generator-settings': '{"biome":"minecraft:plains","layers":[{"block":"minecraft:bedrock","height":1},{"block":"minecraft:stone","height":125},{"block":"minecraft:dirt","height":2},{"block":"minecraft:grass_block","height":1}]}',
+		])
+		settings.putIfAbsent('view-distance', '4')
+		settings.putIfAbsent('simulation-distance', '4')
+		Files.newBufferedWriter(path).withCloseable { settings.store(it, 'Written by mcdev') }
+	}
+}
+
+def bridge = new File(initscript.sourceFile.parentFile, 'mcdev-bridge.jar').canonicalFile
+
+def configure = { Project project ->
+	if (!bridge.file) throw new GradleException("mcdev: ${bridge} is missing, build the toolkit first")
+	def name = System.getenv('MCDEV_RUN') ?: 'dev'
+	if (!(name ==~ /[A-Za-z0-9_-]{1,24}/)) throw new GradleException("mcdev: MCDEV_RUN '${name}' must be 1 to 24 letters, digits, - or _")
+	def base = new File(System.getenv('MCDEV_DIR') ?: "${System.getProperty('user.home')}/.cache/mcdev")
+	if (!base.absolute) throw new GradleException("mcdev: MCDEV_DIR '${base}' must be an absolute path")
+	// The CLI derives the same directory from the same two values.
+	def root = project.rootDir.canonicalPath
+	def digest = MessageDigest.getInstance('SHA-256').digest((root + '\0' + name).getBytes('UTF-8'))
+	def run = new File(base, "runs/${name}-${digest.encodeHex().toString().substring(0, 12)}")
+
+	def resources = project.extensions.getByName('sourceSets').collectMany { set ->
+		set.resources.srcDirs.findAll { it.directory }.collect { "${it.canonicalPath}\t${set.output.resourcesDir.absolutePath}".toString() }
+	}
+
+	def runs = project.extensions.getByName('loom').runs
+	['client', 'server'].each { kind ->
+		def config = runs.findByName(kind)
+		if (config == null) return
+		config.runDirectory.set(new File(run, kind))
+		def mods = [config.systemProperties.get()['fabric.addMods']]
+		mods += config.jvmArguments.get().findAll { it.startsWith('-Dfabric.addMods=') }.collect { it.substring('-Dfabric.addMods='.length()) }
+		config.systemProperties.put('fabric.addMods', (mods.findAll { it } + bridge.path).join(File.pathSeparator))
+		config.systemProperties.put('mcdev.run', run.path)
+		config.systemProperties.put('mcdev.resources', new File(run, 'resources').path)
+		// A fixed offline name keeps the same player, and so the same inventory, across restarts.
+		if (kind == 'client' && !config.programArguments.get().contains('--username')) config.programArguments.addAll('--username', 'mcdev')
+
+		def action = new PrepareRun(base: base.path, run: run.path, kind: kind, project: root, name: name, resources: resources)
+		def prepare = project.tasks.register("mcdevPrepare${kind.capitalize()}") { it.doLast(action) }
+		// Loom creates the game directory while configuring the launch, so claim it before that.
+		project.tasks.configureEach { if (it.name.startsWith('configure')) it.mustRunAfter(prepare) }
+		project.tasks.named("run${kind.capitalize()}").configure {
+			it.microsoftAuthenticationEnabled.set(false)
+			it.dependsOn(prepare)
+		}
+	}
+}
+
+// Runs after the project's own settings, so they are extended and not lost. Loom is recognised by its
+// extension because watching for its plugin ID here would confuse Loom's own check for that ID.
+allprojects { project ->
+	project.afterEvaluate {
+		if (project.extensions.findByName('loom') != null) configure(project)
+	}
+}
