@@ -4,10 +4,11 @@
 Needs only a built mcdev (MCDEV, by default dist/bin/mcdev). Every check has its own project and runs at the
 same time as the others. Takes under half a minute. Names select checks.
 """
-import hashlib, json, os, shutil, signal, subprocess, sys, tempfile, time, traceback
+import hashlib, json, os, shutil, subprocess, sys, tempfile, time, traceback
 from concurrent.futures import ThreadPoolExecutor
 
 from mcp import HERE, Server
+from processes import WINDOWS, alive, find, kill
 
 CHECKS = []
 
@@ -25,22 +26,19 @@ def until(done, what, seconds=30):
     return value
 
 
-def alive(pid):
-    try:
-        return open(f"/proc/{pid}/stat").read().rsplit(")", 1)[1].split()[0] != "Z"
-    except FileNotFoundError:
-        return False
-
-
 class Project:
     def __init__(self, base, mode):
         self.root = os.path.join(base, "project")
         os.mkdir(self.root)
         shutil.copy(os.path.join(HERE, "fake_gradlew"), os.path.join(self.root, "gradlew"))
         os.chmod(os.path.join(self.root, "gradlew"), 0o755)
+        if WINDOWS:
+            with open(os.path.join(self.root, "gradlew.bat"), "w") as file:
+                file.write(f'@"{sys.executable}" "%~dp0gradlew" %*\n@exit /b %errorlevel%\n')
         open(os.path.join(self.root, "settings.gradle"), "w").close()
         open(os.path.join(base, "dev.gradle"), "w").close()
         self.mode(mode)
+        self.servers = []
         self.env = {"MCDEV_HOME": base, "MCDEV_DIR": os.path.join(base, "d"), "MCDEV_RUN": "default", "MCDEV_PROJECT": self.root, "FAKE_GAME": os.path.join(HERE, "fake_game.py"), "DISPLAY": ":99", "WAYLAND_DISPLAY": "none"}
 
     def mode(self, mode):
@@ -48,7 +46,8 @@ class Project:
             file.write(mode)
 
     def server(self):
-        return Server(self.root, **self.env)
+        self.servers.append(Server(self.root, **self.env))
+        return self.servers[-1]
 
     def run(self, name):
         digest = hashlib.sha256(f"{self.root}\0{name}".encode()).hexdigest()[:12]
@@ -60,16 +59,7 @@ class Project:
 
     def processes(self):
         """Every process of this project except its MCP servers and this script."""
-        found = []
-        for pid in filter(str.isdigit, os.listdir("/proc")):
-            try:
-                ours = f"MCDEV_DIR={self.env['MCDEV_DIR']}".encode() in open(f"/proc/{pid}/environ", "rb").read().split(b"\0")
-                command = open(f"/proc/{pid}/cmdline", "rb").read().split(b"\0")
-            except OSError:
-                continue
-            if ours and b"mcp" not in command and alive(pid):
-                found.append(int(pid))
-        return found
+        return find("MCDEV_DIR", self.env["MCDEV_DIR"])
 
     def gone(self):
         until(lambda: not self.processes(), "processes are left")
@@ -151,7 +141,8 @@ def two_servers_do_not_share_a_launch(project):
     second.call("mc_run", action="start", name="two")
     until(lambda: len(project.launches()) == 2, "the second launch starts")
     second.disconnect()
-    until(lambda: len(project.processes()) == 2, "only the other launch ends")
+    # A worker and Gradle, which on Windows is a batch file that starts it.
+    until(lambda: len(project.processes()) == (3 if WINDOWS else 2), "only the other launch ends")
     assert first.call("mc_run", action="status")["state"] == "building"
     assert first.call("mc_run", action="stop")["state"] == "stopped"
     project.gone()
@@ -183,9 +174,9 @@ def killing_the_worker_ends_the_launch(project):
     server = project.server()
     server.call("mc_run", action="start", name="one")
     server.call("mc_wait", **{"for": "ready"})
-    worker = [p for p in project.processes() if b"launch-worker" in open(f"/proc/{p}/cmdline", "rb").read()]
+    worker = [pid for pid, (_, command) in project.processes().items() if "launch-worker" in command]
     assert len(worker) == 1
-    os.kill(worker[0], signal.SIGKILL)
+    kill(worker[0])
     project.gone()
     until(lambda: server.call("mc_run", action="status")["state"] == "failed", "the server notices")
 
@@ -247,7 +238,11 @@ def perform(body):
         return traceback.format_exc()
     finally:
         for pid in project.processes():
-            os.kill(pid, signal.SIGKILL)
+            kill(pid)
+        # Windows keeps a directory while a process is in it.
+        for server in project.servers:
+            server.process.kill()
+            server.process.wait()
         shutil.rmtree(base, ignore_errors=True)
 
 

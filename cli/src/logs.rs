@@ -1,12 +1,12 @@
 //! Reads the game's log and newest crash report from disk, so it also works after a crash.
 
 use crate::link::Error;
+use crate::os;
 use crate::request::{Level, State};
 use crate::run::Run;
 use serde_json::{Value, json};
 use std::fs::{self, File};
 use std::io::{Read, Seek, SeekFrom};
-use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
@@ -74,9 +74,18 @@ fn game(run: &Run) -> Option<PathBuf> {
     ["client", "server"].into_iter().map(|side| run.dir.join(side)).filter(|dir| dir.join("logs/latest.log").is_file()).max_by_key(|dir| modified(&dir.join("logs/latest.log")))
 }
 
+/// When the game that wrote this log was started. dev.gradle lists the resources just before that, unless
+/// it is another start that has no log yet. Windows gives a new log the creation time of the one it replaces.
+fn started(game: &Path, log: &File) -> Option<SystemTime> {
+    let log = log.metadata().ok()?;
+    let (created, written) = (log.created().ok()?, log.modified().ok()?);
+    let launched = game.parent().and_then(|run| modified(&run.join("resources"))).filter(|time| *time <= written);
+    Some(launched.map_or(created, |time| time.max(created)))
+}
+
 /// A crash report no older than the log, which is about the run the log describes.
 fn crash(game: &Path, log: &File) -> Option<Value> {
-    let started = log.metadata().ok()?.created().ok()?;
+    let started = started(game, log)?;
     let newest = fs::read_dir(game.join("crash-reports")).ok()?.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == "txt")).max_by_key(|p| modified(p))?;
     if modified(&newest)? < started {
         return None;
@@ -93,14 +102,15 @@ pub fn read(run: &Run, args: &State) -> Result<Value, Error> {
     let path = game.join("logs/latest.log");
     let mut file = File::open(&path).map_err(failed)?;
     let meta = file.metadata().map_err(failed)?;
+    let id = os::file_id(&file).map_err(failed)?;
     let from = match &args.after {
         None => 0,
         Some(cursor) => {
             let bad = || Error::new("bad_request", format!("{cursor} is not a cursor from logs"));
-            let (inode, offset) = cursor.split_once(':').ok_or_else(bad)?;
-            let (inode, offset): (u64, u64) = (inode.parse().map_err(|_| bad())?, offset.parse().map_err(|_| bad())?);
+            let (known, offset) = cursor.split_once(':').ok_or_else(bad)?;
+            let (known, offset): (u64, u64) = (known.parse().map_err(|_| bad())?, offset.parse().map_err(|_| bad())?);
             // A new game starts a new file, and all of it is news.
-            if inode == meta.ino() && offset <= meta.len() { offset } else { 0 }
+            if known == id && offset <= meta.len() { offset } else { 0 }
         }
     };
     let start = from.max(meta.len().saturating_sub(READ_LIMIT));
@@ -117,7 +127,7 @@ pub fn read(run: &Run, args: &State) -> Result<Value, Error> {
     let limit = args.limit.unwrap_or(100) as usize;
     let skipped = found.len().saturating_sub(limit);
     let shown: Vec<Value> = found[skipped..].iter().map(|e| json!({"time": e.time, "level": e.level, "thread": e.thread, "text": shorten(&e.text)})).collect();
-    let mut out = json!({"file": path, "entries": shown, "cursor": format!("{}:{}", meta.ino(), start + whole as u64)});
+    let mut out = json!({"file": path, "entries": shown, "cursor": format!("{id}:{}", start + whole as u64)});
     if skipped > 0 {
         out["earlier"] = json!(skipped);
     }

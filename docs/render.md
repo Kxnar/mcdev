@@ -52,7 +52,7 @@ Since 1.21.11 Minecraft itself draws only 30 frames a second after a minute with
 
 ## Limits
 
-- It needs a headless client. With a window, also a hidden one, the client logs a warning and draws every frame.
+- It needs a headless client. With a window, also a hidden one, the client logs a warning and draws every frame. Only on Windows, where headless means a hidden window, does that work.
 - It works with all versions mcdev supports: 1.20.1, 1.21.1, 1.21.11, 26.2 and 26.4.1. Up to 1.21.11 it leaves out drawing, the copy to the window and the wait between frames, but still clears the framebuffer. From 26 on it leaves out the whole frame.
 - If another mod replaced the calls it hooks into, or the game fails without a frame, the client draws every frame. Renderers such as Sodium have not been tried. Those that keep their own list of chunks only get the 10 frames and 150 ms, and whatever they report as unfinished.
 - Mods that do game logic while drawing do it once a second. Draw every frame to test those.

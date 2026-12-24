@@ -2,12 +2,12 @@
 //! recording can start with one command and end with another.
 
 use crate::link::{self, Cancel, Error};
+use crate::os;
 use crate::request::{Record, RecordAction, Request, Stage};
 use crate::run::Run;
 use serde_json::{Value, json};
 use std::fs;
 use std::io::{self, Write};
-use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::thread::sleep;
@@ -167,7 +167,7 @@ fn outcome(run: &Run, pid: u64, deadline: Instant, past: &str, mut gone: impl Fn
 }
 
 fn alive(pid: u64) -> bool {
-    fs::read(format!("/proc/{pid}/cmdline")).is_ok_and(|c| c.windows(13).any(|w| w == b"record-worker"))
+    u32::try_from(pid).is_ok_and(os::is_recorder)
 }
 
 fn start(run: &Run, record: &Record) -> Result<Value, Error> {
@@ -180,18 +180,17 @@ fn start(run: &Run, record: &Record) -> Result<Value, Error> {
     let out = target(run, record)?;
     let record = Record { out: Some(out.to_string_lossy().into()), ..record.clone() };
     let failed = |e: io::Error| Error::new("record_failed", e.to_string());
-    let mut child = Command::new(std::env::current_exe().map_err(failed)?)
+    let mut command = Command::new(std::env::current_exe().map_err(failed)?);
+    command
         .args(["record-worker", &json!(record).to_string()])
         .current_dir(&run.root)
         .env("MCDEV_PROJECT", &run.root)
         .env("MCDEV_RUN", &run.name)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        // The recording must outlive the shell this command runs in.
-        .process_group(0)
-        .spawn()
-        .map_err(failed)?;
+        .stderr(Stdio::null());
+    // The recording must outlive the shell this command runs in.
+    let mut child = os::spawn_detached(&mut command).map_err(failed)?;
     let pid = u64::from(child.id());
     let status = outcome(run, pid, Instant::now() + Duration::from_secs(30), "", || matches!(child.try_wait(), Ok(Some(_))))?;
     Ok(status.get("result").cloned().unwrap_or(json!({"recording": true, "file": out})))
@@ -231,13 +230,13 @@ pub fn record(run: &Run, record: &Record) -> Result<Value, Error> {
 /// Evenly spaced frames of a video or a capture directory in one picture.
 pub fn sheet(input: &Path, out: &Path, columns: u32, rows: u32, width: u32) -> Result<Value, Error> {
     let tiles = columns * rows;
-    let mut source: Vec<std::ffi::OsString> = vec![];
+    let mut pictures: Vec<PathBuf> = vec![];
     let frames: u64 = if input.is_dir() {
-        let count = fs::read_dir(input).map_err(|e| Error::new("bad_request", e.to_string()))?.flatten().filter(|e| e.path().extension().is_some_and(|x| x == "png")).count();
-        source.extend(["-pattern_type".into(), "glob".into(), "-i".into(), input.join("*.png").into()]);
-        count as u64
+        let entries = fs::read_dir(input).map_err(|e| Error::new("bad_request", e.to_string()))?.flatten();
+        pictures.extend(entries.map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "png")));
+        pictures.sort();
+        pictures.len() as u64
     } else {
-        source.extend(["-i".into(), input.into()]);
         let probe = Command::new("ffprobe").args(["-v", "error", "-select_streams", "v:0", "-count_packets", "-show_entries", "stream=nb_read_packets", "-of", "csv=p=0"]).arg(input).output().map_err(no_ffmpeg)?;
         String::from_utf8_lossy(&probe.stdout).trim().trim_end_matches(',').parse().unwrap_or(0)
     };
@@ -246,9 +245,29 @@ pub fn sheet(input: &Path, out: &Path, columns: u32, rows: u32, width: u32) -> R
     }
     let shown = frames.min(u64::from(tiles));
     let picked: Vec<u64> = (0..shown).map(|i| if shown == 1 { 0 } else { i * (frames - 1) / (shown - 1) }).collect();
-    let choice = picked.iter().map(|n| format!("eq(n,{n})")).collect::<Vec<_>>().join("+");
-    let filter = format!("select='{choice}',scale={width}:-1,tile={columns}x{rows}:padding=4");
-    let done = Command::new("ffmpeg").args(["-nostdin", "-loglevel", "error", "-y"]).args(source).args(["-vf", &filter, "-fps_mode", "vfr", "-frames:v", "1", "-update", "1"]).arg(out).output().map_err(no_ffmpeg)?;
+    let mut filter = format!("scale={width}:-1,tile={columns}x{rows}:padding=4");
+    let mut command = Command::new("ffmpeg");
+    command.args(["-nostdin", "-loglevel", "error", "-y"]);
+    if pictures.is_empty() {
+        let choice = picked.iter().map(|n| format!("eq(n,{n})")).collect::<Vec<_>>().join("+");
+        filter = format!("select='{choice}',{filter}");
+        command.arg("-i").arg(input).stdin(Stdio::null());
+    } else {
+        // Not every ffmpeg can look for files by itself.
+        command.args(["-f", "image2pipe", "-c:v", "png", "-i", "-"]).stdin(Stdio::piped());
+    }
+    let mut child = command.args(["-vf", &filter, "-fps_mode", "vfr", "-frames:v", "1", "-update", "1"]).arg(out).stdout(Stdio::null()).stderr(Stdio::piped()).spawn().map_err(no_ffmpeg)?;
+    if let Some(mut pipe) = child.stdin.take() {
+        for n in &picked {
+            let picture = &pictures[*n as usize];
+            let bytes = fs::read(picture).map_err(|e| Error::new("bad_request", format!("{}: {e}", picture.display())))?;
+            // If ffmpeg has ended, it says why.
+            if pipe.write_all(&bytes).is_err() {
+                break;
+            }
+        }
+    }
+    let done = child.wait_with_output().map_err(no_ffmpeg)?;
     if !done.status.success() {
         return Err(Error::new("encode_failed", format!("ffmpeg failed: {}", String::from_utf8_lossy(&done.stderr).trim())));
     }

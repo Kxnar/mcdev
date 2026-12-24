@@ -188,14 +188,18 @@ final class JavaReload {
 		}
 	}
 
+	private static String className(Path output, Path file) {
+		String path = output.relativize(file).toString();
+		return path.substring(0, path.length() - ".class".length()).replace(java.io.File.separatorChar, '.');
+	}
+
 	private static void findBuilt(SourceSet set, Map<String, Fresh> fresh) throws IOException {
 		for (Path output : set.outputs) {
 			for (Path file : files(output)) {
 				if (!file.toString().endsWith(".class") || Files.getLastModifiedTime(file).toMillis() <= STARTED) continue;
 				byte[] built = Files.readAllBytes(file), current = CURRENT.get(file);
 				if (Arrays.equals(built, current)) continue;
-				String path = output.relativize(file).toString();
-				String name = path.substring(0, path.length() - ".class".length()).replace('/', '.');
+				String name = className(output, file);
 				fresh.put(name, new Fresh(name, file, current, built));
 			}
 		}
@@ -208,11 +212,10 @@ final class JavaReload {
 			for (Map.Entry<Path, byte[]> entry : CURRENT.entrySet()) {
 				Path output = set.outputs.get(0);
 				if (!entry.getKey().startsWith(output)) continue;
-				String name = output.relativize(entry.getKey()).toString();
-				name = name.substring(0, name.length() - ".class".length());
-				String source = name.split("\\$")[0] + ".java";
+				String name = className(output, entry.getKey());
+				String source = name.split("\\$")[0].replace('.', '/') + ".java";
 				if (set.sources.stream().anyMatch(root -> Files.exists(root.resolve(source))) || !Shape.isMixin(Shape.read(entry.getValue()))) continue;
-				out.put(entry.getKey(), name.replace('/', '.'));
+				out.put(entry.getKey(), name);
 			}
 		}
 		return out;

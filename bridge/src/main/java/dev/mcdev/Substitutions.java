@@ -68,7 +68,7 @@ public final class Substitutions {
 					found.add(new Root(source, output, modOf(output)));
 					try (Stream<Path> files = Files.walk(source)) {
 						for (Path file : (Iterable<Path>) files.filter(f -> Files.isRegularFile(f, LinkOption.NOFOLLOW_LINKS))::iterator) {
-							String relative = source.relativize(file).toString();
+							String relative = source.relativize(file).toString().replace(java.io.File.separatorChar, '/');
 							Path built = output.resolve(relative);
 							if (Files.isRegularFile(built) && Files.mismatch(file, built) == -1) PLAIN.add(relative);
 						}

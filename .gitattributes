@@ -1,0 +1,4 @@
+# Shells refuse CRLF, which Git for Windows would otherwise check out.
+*.sh text eol=lf
+gradlew text eol=lf
+fake_gradlew text eol=lf

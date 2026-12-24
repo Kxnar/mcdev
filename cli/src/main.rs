@@ -6,6 +6,7 @@ mod lifecycle;
 mod link;
 mod logs;
 mod mcp;
+mod os;
 mod request;
 mod run;
 mod scenario;
@@ -27,6 +28,7 @@ use std::process::ExitCode;
 Start a game first and leave it running:
   ./gradlew -I \"$MCDEV_HOME/dev.gradle\" runClient
 With MCDEV_HEADLESS=1 before it, no window opens and nothing is heard. Everything still works.
+In PowerShell: $env:MCDEV_HEADLESS=1; .\\gradlew.bat -I \"$env:MCDEV_HOME\\dev.gradle\" runClient
 
 Then, from the same checkout:
   mcdev wait ready
@@ -35,7 +37,7 @@ Then, from the same checkout:
   mcdev interact 0 65 2
   mcdev wait screen minecraft:generic_9x3
   mcdev tree
-  mcdev shot > chest.png
+  mcdev shot --out chest.png
 
 MCDEV_DIR, MCDEV_RUN and MCDEV_PROJECT select the run. They must match the game's.")]
 pub struct Cli {
@@ -1105,6 +1107,7 @@ fn allow_negative(command: clap::Command) -> clap::Command {
 }
 
 fn main() -> ExitCode {
+    os::prepare();
     let matches = allow_negative(Cli::command()).get_matches();
     let cli = Cli::from_arg_matches(&matches).unwrap_or_else(|e| e.exit());
     match execute(cli) {

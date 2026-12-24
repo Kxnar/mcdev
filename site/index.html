@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>mcdev for Fabric mods</title>
-<meta name="description" content="A lightweight CLI and MCP server for testing Fabric mods in a real Minecraft client on Linux.">
+<meta name="description" content="A lightweight CLI and MCP server for testing Fabric mods in a real Minecraft client on Linux and Windows.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Atkinson+Hyperlegible+Next:wght@400;600&family=Pixelify+Sans:wght@500;600&family=JetBrains+Mono:wght@400;600&display=swap">
@@ -88,7 +88,7 @@ footer{padding:30px max(5vw,18px);background:#081518;color:var(--soft);font-size
   <div class="sky"><div class="inner">
     <nav aria-label="Page"><b>mcdev</b><a href="#screen">Screens</a><a href="#ticks">Ticks</a><a href="#world">World</a><a href="#start">Start</a></nav>
     <h1>Let your agent test your Fabric mod</h1>
-    <p>mcdev is a lightweight CLI and MCP server for Linux. Your agent can reproduce a bug in a private Minecraft world and show you the fix without opening a window.</p>
+    <p>mcdev is a lightweight CLI and MCP server for Linux and Windows. Your agent can reproduce a bug in a private Minecraft world and show you the fix without opening a window.</p>
     <a class="go" href="#start">Set it up</a>
   </div></div>
   <div class="film">
@@ -171,8 +171,8 @@ mcdev shot > chest.png</code></pre></div>
       <div><dt>Nothing ends up in your mod</dt><dd>The helper mod is loaded only when you pass <code>-I</code>. Normal runs and the JAR you publish contain none of it.</dd></div>
       <div><dt>It keeps to its own test world</dt><dd>Each run gets a private directory. It never opens your saves, does not sign in, and is reached through a local socket, not the network.</dd></div>
       <div><dt>Use less CPU between checks</dt><dd>Set <code>MCDEV_RENDER=demand</code> before launching headlessly. The client draws once a second at rest and resumes full rendering for captures.</dd></div>
-      <div><dt>It also runs without a display</dt><dd>On Linux the whole client runs on a machine with no screen, pictures and input included. <code>runServer</code> works too.</dd></div>
-      <div><dt>What it has been tested on</dt><dd>Linux, with Minecraft 1.20.1, 1.21.1, 1.21.11, 26.2 and 26.4.1. Other versions are refused. Kotlin mods and Iris with a shader pack work too.</dd></div>
+      <div><dt>It also runs without a display</dt><dd>On Linux the whole client runs on a machine with no screen, pictures and input included. On Windows the window never shows. <code>runServer</code> works too.</dd></div>
+      <div><dt>What it has been tested on</dt><dd>Linux and Windows, with Minecraft 1.20.1, 1.21.1, 1.21.11, 26.2 and 26.4.1. Other versions are refused. Kotlin mods and Iris with a shader pack work too.</dd></div>
       <div><dt>What needs a restart</dt><dd>Edited textures, models, language files, recipes, tags and Java method bodies load into the running game. With JetBrains’ Java, so do new methods, fields and mixins. New blocks and items need a restart.</dd></div>
     </dl>
   </div>
