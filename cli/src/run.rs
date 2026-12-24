@@ -3,6 +3,8 @@
 use crate::link::Error;
 use sha2::{Digest, Sha256};
 use std::env;
+use std::fs::File;
+use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
@@ -36,6 +38,17 @@ fn project_root() -> Result<PathBuf, Error> {
         .ok_or_else(|| bad(format!("no Gradle project at or above {}. Run mcdev in the checkout or set MCDEV_PROJECT", here.display())))
 }
 
+/// The process that locks this file, if another one does. Java locks with fcntl, which flock would not notice.
+pub fn lock_holder(path: &Path) -> Option<i32> {
+    let file = File::options().read(true).write(true).open(path).ok()?;
+    let mut lock: libc::flock = unsafe { std::mem::zeroed() };
+    lock.l_type = libc::F_WRLCK as _;
+    lock.l_whence = libc::SEEK_SET as _;
+    // If it cannot be known, nobody should take the run for free.
+    let known = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETLK, &mut lock) } == 0;
+    (!known || lock.l_type != libc::F_UNLCK as libc::c_short).then_some(lock.l_pid)
+}
+
 /// The directory name of a checkout's run.
 fn directory(root: &Path, name: &str) -> String {
     let mut hash = Sha256::new();
@@ -48,11 +61,16 @@ fn directory(root: &Path, name: &str) -> String {
 
 impl Run {
     pub fn find() -> Result<Run, Error> {
+        Run::named(None)
+    }
+
+    /// The run of this name, or without one MCDEV_RUN's.
+    pub fn named(name: Option<&str>) -> Result<Run, Error> {
         let root = project_root()?;
-        let name = env::var("MCDEV_RUN").ok().filter(|n| !n.is_empty()).unwrap_or("dev".into());
-        let short = name.len() <= 24 && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
+        let name = name.map(String::from).or_else(|| env::var("MCDEV_RUN").ok().filter(|n| !n.is_empty())).unwrap_or("dev".into());
+        let short = (1..=24).contains(&name.len()) && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
         if !short {
-            return Err(bad(format!("MCDEV_RUN {name:?} must be 1 to 24 letters, digits, - or _")));
+            return Err(bad(format!("run name {name:?} must be 1 to 24 letters, digits, - or _")));
         }
         let base = match env::var_os("MCDEV_DIR").filter(|d| !d.is_empty()) {
             Some(dir) => PathBuf::from(dir),

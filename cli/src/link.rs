@@ -1,10 +1,10 @@
 //! One request per connection to the running game.
 
 use crate::request::{ActAction, RecordAction, Request, ShotAction, WaitFor};
-use crate::run::Run;
+use crate::run::{Run, lock_holder};
 use serde::Serialize;
 use serde_json::{Value, json};
-use std::fs::{self, File};
+use std::fs;
 use std::io::{self, Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::net::UnixStream;
@@ -48,7 +48,7 @@ impl Cancel {
         }
     }
 
-    fn is_cancelled(&self) -> bool {
+    pub fn is_cancelled(&self) -> bool {
         self.cancelled.load(Ordering::SeqCst)
     }
 
@@ -82,6 +82,15 @@ fn default_timeout(request: &Request) -> Duration {
         Request::Reload(_) => seconds(120),
     };
     timeout.min(MAX_TIMEOUT)
+}
+
+/// How long a request may take.
+pub fn timeout(request: &Request) -> Result<Duration, Error> {
+    let timeout = request.timeout_ms().map_or_else(|| default_timeout(request), Duration::from_millis);
+    if timeout.is_zero() || timeout > MAX_TIMEOUT {
+        return Err(Error::new("bad_request", "the timeout must be between 1 ms and 1 hour"));
+    }
+    Ok(timeout)
 }
 
 /// What the game sends before its result.
@@ -214,11 +223,7 @@ pub fn send(run: &Run, request: &Request, cancel: &Cancel) -> Result<(Value, Ima
 }
 
 fn transact(run: &Run, request: &Request, cancel: &Cancel, part: impl FnMut(Part) -> io::Result<()>) -> Result<Value, Error> {
-    let timeout = request.timeout_ms().map_or_else(|| default_timeout(request), Duration::from_millis);
-    if timeout.is_zero() || timeout > MAX_TIMEOUT {
-        return Err(Error::new("bad_request", "the timeout must be between 1 ms and 1 hour"));
-    }
-    let deadline = Instant::now() + timeout;
+    let deadline = Instant::now() + timeout(request)?;
     let mut stream = loop {
         let attempt = if run.check()? { UnixStream::connect(run.socket()) } else { Err(io::ErrorKind::NotFound.into()) };
         match attempt {
@@ -287,7 +292,7 @@ impl Process {
             return Err(unfinished("the game process is still running", result));
         }
         result["exited"] = json!(true);
-        while !lock_is_free(run) {
+        while lock_holder(&run.dir.join("lock")).is_some() {
             if Instant::now() > deadline {
                 return Err(unfinished("another process holds the run lock", result));
             }
@@ -296,12 +301,4 @@ impl Process {
         result["lock_released"] = json!(true);
         Ok(())
     }
-}
-
-fn lock_is_free(run: &Run) -> bool {
-    let Ok(file) = File::options().read(true).write(true).open(run.dir.join("lock")) else { return true };
-    let mut lock: libc::flock = unsafe { std::mem::zeroed() };
-    lock.l_type = libc::F_WRLCK as i16;
-    lock.l_whence = libc::SEEK_SET as i16;
-    (unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETLK, &mut lock) }) == 0 && lock.l_type == libc::F_UNLCK as i16
 }

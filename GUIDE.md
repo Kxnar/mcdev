@@ -16,7 +16,7 @@ An agent with shell access can build and use the CLI directly. Open your Fabric 
 
 > Read https://github.com/Kxnar/mcdev/blob/main/GUIDE.md and set up mcdev outside this project if needed. Launch this mod headlessly in a separate test world. Reproduce the bug, fix it, then rerun the same check. Show me the before and after screenshots and what you verified.
 
-Include the bug and what you expected to happen. The agent needs access to the project, the build tools and the game. For an agent that uses [MCP](#mcp), configure the server once in its host. The server advertises its tools and startup instructions when it connects. Launching Minecraft still requires a shell or someone to start the Gradle task.
+Include the bug and what you expected to happen. The agent needs access to the project, the build tools and the game. For an agent that uses [MCP](#mcp), configure the server once in its host. The server advertises its tools and startup instructions when it connects. It can also [start and stop the game](docs/lifecycle.md) itself, so no shell is needed.
 
 ## Build
 
@@ -81,7 +81,7 @@ Have the agent host start `mcdev mcp` over stdio with the project as its working
 { "mcpServers": { "mcdev": { "command": "/path/to/dist/bin/mcdev", "args": ["mcp"] } } }
 ```
 
-If the host starts it elsewhere, set `MCDEV_PROJECT` to the project. The tools are `mc_state`, `mc_tree`, `mc_act`, `mc_world`, `mc_wait`, `mc_screenshot`, `mc_record`, `mc_trace` and `mc_reload`. The server can start before the game and answers `not_running` until there is one.
+If the host starts it elsewhere, set `MCDEV_PROJECT` to the project. The tools are `mc_run`, `mc_state`, `mc_tree`, `mc_act`, `mc_world`, `mc_wait`, `mc_screenshot`, `mc_record`, `mc_trace` and `mc_reload`. The server can start before the game and answers `not_running` until there is one. `mc_run` starts one without a window and stops it again. See [Starting and stopping the game over MCP](docs/lifecycle.md).
 
 ### Things worth knowing
 

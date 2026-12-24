@@ -31,7 +31,7 @@ For MCP, configure the agent host to start `mcdev mcp` over stdio with the check
 ## What ships
 
 - **One development-only Fabric mod**, written in Java. It reads live game objects, applies actions on the correct thread and captures frames. Start with the integrated server and client in one JVM. Keep client hooks in the client entrypoint so a dedicated development server can load the same JAR.
-- **One small Rust `mcdev` executable** with CLI and stdio MCP entry points. Both use one set of request types and talk directly to the mod. CLI invocations exit after their reply. MCP exits with its host. Neither owns a game process.
+- **One small Rust `mcdev` executable** with CLI and stdio MCP entry points. Both use one set of request types and talk directly to the mod. CLI invocations exit after their reply. MCP exits with its host. Neither owns a game process, except that MCP stops the games it [started itself](docs/lifecycle.md).
 - **One opt-in Gradle init script** distributed beside the mod. It configures existing Loom runs for that invocation. No permanent project edits, custom loader, launcher, always-on daemon, database or global installation.
 
 Start with Linux, Java 25 and one Java project on Minecraft 26.4.1. Try the [Fabric 26.4 toolchain](https://fabricmc.net/2026/12/08/264.html) with Loader 0.20.1, Loom 1.19.7 and Gradle 9.8.0 on a reference checkout. Prove that combination before claiming support. Never rewrite a consumer's versions.
