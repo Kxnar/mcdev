@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1040 260" width="1040" height="260" role="img" aria-labelledby="title">
-  <title id="title">mcdev — Simple headless testing for agent-driven Minecraft mod development</title>
+  <title id="title">mcdev — Simple, lightweight tooling for agent-driven Minecraft mod development</title>
   <defs>
     <pattern id="grid" width="84" height="48" patternUnits="userSpaceOnUse">
       <path d="M0 0 84 48 M84 0 0 48" stroke="#302a2b"/>
@@ -33,7 +33,7 @@
   <g font-family="Arial, Helvetica, sans-serif" font-weight="bold" fill="#f2f2ef">
     <text x="46" y="45" font-size="27" letter-spacing="-1">mcdev<tspan fill="#f3536a">_</tspan></text>
     <g font-size="51" letter-spacing="-2">
-      <text x="43" y="111">Simple headless testing</text>
+      <text x="43" y="111">Simple, lightweight tooling</text>
       <text x="43" y="166">for agent-driven Minecraft</text>
       <text x="43" y="221">mod development</text>
     </g>
