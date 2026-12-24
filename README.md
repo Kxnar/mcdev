@@ -1,6 +1,8 @@
 ![mcdev — Simple headless testing for agent-driven Minecraft mod development](site/media/mcdev.svg)
 
-Your coding agent can launch the real Minecraft client headlessly, reproduce a bug in your Fabric mod and check its fix without taking over your screen.
+This is meant to be a simple and lightweight alternative to HeadlessMC and HeadlessMC MCP. With the CLI, agents have access to your game, allowing **them** to actually test, develop, and debug your Minecraft mod. 
+
+It is simplistic and minimal by design. My philosophy is as agents get better, they'll need less and less steering to be competent (in fact, they already are competent). By giving them a simple set of primitive CLI commands, they perform at their best.
 
 [Agent setup prompt](GUIDE.md#give-this-to-your-agent) · [MCP tools](GUIDE.md#mcp) · [Example mod](showcase/)
 
@@ -10,9 +12,10 @@ Your coding agent can launch the real Minecraft client headlessly, reproduce a b
 
 ## Agent's "View"
 
-[![Example of commands it can run](site/media/kiln.gif)](site/media/kiln.mp4)
+[![A display of mcdev's capabilities when used by an agent.](site/media/kiln.gif)](site/media/kiln.mp4)
 
-The right panel shows the JSON that `mcdev tree` returns for each highlighted element. When the agent clicks `heliograph:kiln.mode.powered` by name, the button’s `value` changes from `0` to `1`.
+The right panel shows the JSON that `mcdev tree` returns for each highlighted element. 
+When the agent clicks `heliograph:kiln.mode.powered` by name, the button’s `value` changes from `0` to `1`.
 
 [Watch in full resolution](site/media/kiln.mp4) · [How Heliograph exposes custom controls](GUIDE.md#naming-what-a-screen-draws-itself)
 
@@ -22,4 +25,6 @@ Your agent can replay the steps that triggered a bug, reload code or assets in t
 
 ## Clean up before release
 
-The bridge stays out of your mod JAR. [`mcdev clean`](GUIDE.md#removing-mcdev-from-a-project) previews the optional hooks, test files and snapshots you can remove before rebuilding. It flags other references for review and leaves Git history and published JARs untouched.
+mcdev stays out of your mod JAR, in case you're concerned about this tool being traced inside your mod repo. 
+
+[`mcdev clean`](GUIDE.md#removing-mcdev-from-a-project) previews the optional hooks, test files and snapshots you can remove before rebuilding. It flags other references for review and leaves Git history and published JARs untouched.
