@@ -1,0 +1,9 @@
+{
+	"schemaVersion": 1,
+	"id": "mcdev-release-probe",
+	"version": "1.0.0",
+	"name": "mcdev release probe",
+	"description": "Reports to release_smoke.py how far the game got. Never part of a release.",
+	"environment": "client",
+	"entrypoints": { "client": ["dev.mcdev.release.Probe"] }
+}

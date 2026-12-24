@@ -244,6 +244,10 @@ export MCDEV_RUN=server
 
 The first start stops and names the `eula.txt` to edit if you accept Minecraft's EULA. The server is configured for 127.0.0.1 only. Anything that needs a screen answers `client_required`.
 
+### Testing the built JAR
+
+`release-smoke/release_smoke.py` starts the JAR you would publish in a real client without Loom or mcdev, and checks that it gets into a world. It is optional and separate from the build. See [docs/release.md](docs/release.md).
+
 ## Tests
 
 `cargo test` in `cli/` needs no game. `tests/smoke.py` drives a small mod in `tests/fixture` through everything above. Start it with the version to test, then run the script from another shell:
@@ -271,5 +275,6 @@ The bridge only acts in a development launch that `dev.gradle` started. It liste
 | `dev.gradle` | The init script |
 | `example/` | A small ordinary mod to try it on |
 | `showcase/` | Heliograph, a larger one: machines, beams, a 3×3×3 structure and its own screen |
+| `release-smoke/` | An optional test of built JARs with HeadlessMc |
 | `tests/` | The smoke test and its mod |
 | `site/` | A landing page. Open `index.html` in a browser |
