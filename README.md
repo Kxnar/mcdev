@@ -1,6 +1,6 @@
 ![mcdev — Simple, lightweight tooling for agent-driven Minecraft mod development](site/media/mcdev.svg)
 
-This is meant to be a simple and lightweight alternative to HeadlessMc and HeadlessMc MCP for Fabric mod development on Linux. The CLI gives agents access to a real Minecraft client so **they** can actually test, develop, and debug your mod.
+This is meant to be a simple and lightweight alternative to HeadlessMc and HeadlessMc MCP for Fabric mod development on Linux and [Windows](GUIDE.md#on-windows). The CLI gives agents access to a real Minecraft client so **they** can actually test, develop, and debug your mod.
 
 It is simplistic and minimal by design. My philosophy is that as agents get better, they'll need less and less steering to be competent (in fact, they already are competent). By giving them a simple set of primitive CLI commands, they perform at their best.
 

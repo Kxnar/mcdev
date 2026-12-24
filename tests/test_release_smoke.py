@@ -10,6 +10,8 @@ ROOT = Path(__file__).resolve().parents[1]
 spec = importlib.util.spec_from_file_location("release_smoke", ROOT / "release-smoke/release_smoke.py")
 smoke = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(smoke)
+sys.path.insert(0, str(ROOT / "tests/lifecycle"))
+from processes import WINDOWS, alive
 
 # Stands in for java: the version, HeadlessMc's installation, and a game that behaves as the mod's name says.
 JAVA = r'''#!{python}
@@ -34,7 +36,7 @@ does = about["id"]
 def write(phase, **more):
     mod = {{"id": does, "version": about["version"], "paths": [str(path)], **more.pop("mod", {{}})}}
     state = {{"nonce": jvm["mcdev.release.nonce"], "phase": phase, "detail": "", "mods": [mod], **more}}
-    new = report.with_suffix(".new"); new.write_text(json.dumps(state)); new.rename(report)
+    new = report.with_suffix(".new"); new.write_text(json.dumps(state)); new.replace(report)
 if does == "refused": sys.exit(1)
 write("loading")
 if does == "quits": sys.exit(0)
@@ -42,7 +44,7 @@ if does == "absent": write("missing_mod", mods=[]); sys.exit(1)
 if does == "crashes":
     (game / "crash-reports").mkdir(); (game / "crash-reports/crash-1.txt").write_text("boom"); time.sleep(60)
 if does == "hangs":
-    child = subprocess.Popen(["/usr/bin/sleep", "60"])
+    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
     (report.parent.parent / "child").write_text(str(child.pid)); time.sleep(60)
 if does == "forged": write("ready", nonce="another"); sys.exit(0)
 if does == "nested": write("ready", mod={{"paths": []}}); sys.exit(0)
@@ -60,9 +62,14 @@ class Fake(unittest.TestCase):
         self.dir = Path(held.name).resolve()
         self.java = self.dir / "jdk"
         (self.java / "bin").mkdir(parents=True)
-        for name, text in (("java", textwrap.dedent(JAVA).format(python=sys.executable)), ("javac", "#!/bin/sh\nexit 0\n")):
+        for name, text in (("java", textwrap.dedent(JAVA).format(python=sys.executable)), ("javac", f"#!{sys.executable}\n")):
             (self.java / "bin" / name).write_text(text)
             (self.java / "bin" / name).chmod(0o755)
+        if WINDOWS:
+            # It does not run scripts by their first line.
+            program = smoke.program
+            smoke.program = lambda home, name: [sys.executable, *program(home, name)]
+            self.addCleanup(setattr, smoke, "program", program)
         tool = self.dir / "headlessmc.jar"
         tool.write_bytes(b"tool")
         for name, value in (("HMC_URL", tool.as_uri()), ("HMC_SHA256", hashlib.sha256(b"tool").hexdigest()), ("CRASH_GRACE", 1)):
@@ -133,8 +140,7 @@ class Fake(unittest.TestCase):
     def test_timeout_leaves_nothing_running(self):
         self.fails("hangs", "timeout", "--timeout", "2")
         child = int((self.cache / "runs/child").read_text())
-        state = Path(f"/proc/{child}/stat")
-        self.assertTrue(not state.exists() or state.read_text().rsplit(")", 1)[1].split()[0] == "Z")
+        self.assertFalse(alive(child))
 
     def test_other_ways_to_look_ready(self):
         self.fails("dies_late", "exited")
@@ -168,7 +174,7 @@ class Fake(unittest.TestCase):
         self.assertEqual(self.run_on(same, "--mod", str(same))[0], 2)
 
     def test_command_line(self):
-        done = subprocess.run([ROOT / "release-smoke/release_smoke.py", "--help"], capture_output=True, text=True)
+        done = subprocess.run([sys.executable, ROOT / "release-smoke/release_smoke.py", "--help"], capture_output=True, text=True)
         self.assertEqual(done.returncode, 0)
 
 

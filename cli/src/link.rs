@@ -1,13 +1,12 @@
 //! One request per connection to the running game.
 
+use crate::os::{self, Process, UnixStream};
 use crate::request::{ActAction, RecordAction, Request, ShotAction, WaitFor};
-use crate::run::{Run, lock_holder};
+use crate::run::Run;
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::fs;
 use std::io::{self, Read, Write};
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
-use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -225,7 +224,7 @@ pub fn send(run: &Run, request: &Request, cancel: &Cancel) -> Result<(Value, Ima
 fn transact(run: &Run, request: &Request, cancel: &Cancel, part: impl FnMut(Part) -> io::Result<()>) -> Result<Value, Error> {
     let deadline = Instant::now() + timeout(request)?;
     let mut stream = loop {
-        let attempt = if run.check()? { UnixStream::connect(run.socket()) } else { Err(io::ErrorKind::NotFound.into()) };
+        let attempt = if run.check()? { os::connect(&run.socket()) } else { Err(io::ErrorKind::NotFound.into()) };
         match attempt {
             Ok(stream) => break stream,
             // Only waiting for the game may outlast its startup. Anything else says so at once.
@@ -255,50 +254,28 @@ fn transact(run: &Run, request: &Request, cancel: &Cancel, part: impl FnMut(Part
     let mut result = finish(message)?;
     if let Some(process) = process {
         drop(stream);
-        process.wait_gone(run, deadline, &mut result)?;
+        wait_gone(&process, run, deadline, &mut result)?;
     }
     Ok(result)
 }
 
-/// The game process, held by a descriptor so that a reused process ID cannot be mistaken for it.
-struct Process(OwnedFd);
-
-impl Process {
-    fn behind(stream: &UnixStream) -> io::Result<Process> {
-        let mut peer = libc::ucred { pid: 0, uid: 0, gid: 0 };
-        let mut size = size_of::<libc::ucred>() as libc::socklen_t;
-        unsafe {
-            if libc::getsockopt(stream.as_raw_fd(), libc::SOL_SOCKET, libc::SO_PEERCRED, (&raw mut peer).cast(), &mut size) != 0 {
-                return Err(io::Error::last_os_error());
-            }
-            let fd = libc::syscall(libc::SYS_pidfd_open, peer.pid, 0);
-            if fd < 0 {
-                return Err(io::Error::last_os_error());
-            }
-            Ok(Process(OwnedFd::from_raw_fd(fd as i32)))
-        }
+/// The world is saved. Success also means that the process ended and the run is free again.
+fn wait_gone(process: &Process, run: &Run, deadline: Instant, result: &mut Value) -> Result<(), Error> {
+    let unfinished = |what: &str, result: &Value| Error {
+        code: "timeout".into(),
+        message: format!("shutdown was confirmed but {what}"),
+        detail: Some(result.clone()),
+    };
+    if !process.wait(deadline.saturating_duration_since(Instant::now())) {
+        return Err(unfinished("the game process is still running", result));
     }
-
-    /// The world is saved. Success also means that the process ended and the run is free again.
-    fn wait_gone(&self, run: &Run, deadline: Instant, result: &mut Value) -> Result<(), Error> {
-        let unfinished = |what: &str, result: &Value| Error {
-            code: "timeout".into(),
-            message: format!("shutdown was confirmed but {what}"),
-            detail: Some(result.clone()),
-        };
-        let left = deadline.saturating_duration_since(Instant::now()).as_millis() as i32;
-        let mut poll = libc::pollfd { fd: self.0.as_raw_fd(), events: libc::POLLIN, revents: 0 };
-        if unsafe { libc::poll(&mut poll, 1, left) } != 1 {
-            return Err(unfinished("the game process is still running", result));
+    result["exited"] = json!(true);
+    while os::locked(&run.dir.join("lock")) {
+        if Instant::now() > deadline {
+            return Err(unfinished("another process holds the run lock", result));
         }
-        result["exited"] = json!(true);
-        while lock_holder(&run.dir.join("lock")).is_some() {
-            if Instant::now() > deadline {
-                return Err(unfinished("another process holds the run lock", result));
-            }
-            sleep(Duration::from_millis(20));
-        }
-        result["lock_released"] = json!(true);
-        Ok(())
+        sleep(Duration::from_millis(20));
     }
+    result["lock_released"] = json!(true);
+    Ok(())
 }

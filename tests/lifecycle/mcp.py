@@ -1,5 +1,7 @@
 """A small MCP host: starts `mcdev mcp` and talks to it over stdio."""
-import base64, json, os, queue, signal, subprocess, threading
+import base64, json, os, queue, subprocess, threading
+
+from processes import kill_server
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 MCDEV = os.path.abspath(os.environ.get("MCDEV", os.path.join(HERE, "../../dist/bin/mcdev")))
@@ -66,6 +68,4 @@ class Server:
         self.process.wait(10)
 
     def kill(self):
-        """What a host does to a server that does not leave: its whole process group goes at once."""
-        os.killpg(self.process.pid, signal.SIGKILL)
-        self.process.wait(10)
+        kill_server(self.process)

@@ -7,7 +7,12 @@ import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
+import java.nio.file.attribute.AclEntryType;
+import java.nio.file.attribute.AclFileAttributeView;
 import java.nio.file.attribute.PosixFilePermission;
+import java.nio.file.attribute.UserPrincipal;
+import java.nio.file.attribute.UserPrincipalLookupService;
+import java.nio.file.attribute.UserPrincipalNotFoundException;
 import java.util.Set;
 
 import net.fabricmc.api.DedicatedServerModInitializer;
@@ -23,6 +28,7 @@ public final class Bridge implements ModInitializer, DedicatedServerModInitializ
 	/** Set by dev.gradle. Without it, or outside a development environment, the mod does nothing. */
 	private static final String RUN = System.getProperty("mcdev.run");
 	public static final boolean ACTIVE = RUN != null && FabricLoader.getInstance().isDevelopmentEnvironment();
+	public static final boolean WINDOWS = System.getProperty("os.name").startsWith("Windows");
 	public static final Events EVENTS = new Events();
 
 	// Held until the process exits.
@@ -74,10 +80,29 @@ public final class Bridge implements ModInitializer, DedicatedServerModInitializ
 		LOGGER.info("mcdev is listening in {}", run);
 	}
 
+	private static UserPrincipal user(Path run) throws IOException {
+		UserPrincipalLookupService accounts = run.getFileSystem().getUserPrincipalLookupService();
+		String name = System.getProperty("user.name");
+		if (WINDOWS) {
+			try {
+				// The name alone can also be that of the computer.
+				return accounts.lookupPrincipalByName(System.getenv("USERDOMAIN") + "\\" + name);
+			} catch (UserPrincipalNotFoundException local) {
+				// Not every session says where the account is from.
+			}
+		}
+		return accounts.lookupPrincipalByName(name);
+	}
+
 	private static void checkPrivate(Path run) throws IOException {
 		if (!Files.isDirectory(run, LinkOption.NOFOLLOW_LINKS)) throw new IOException("not a directory");
-		if (!Files.getOwner(run).equals(run.getFileSystem().getUserPrincipalLookupService().lookupPrincipalByName(System.getProperty("user.name")))) {
-			throw new IOException("owned by someone else");
+		UserPrincipal me = user(run);
+		if (!Files.getOwner(run).equals(me)) throw new IOException("owned by someone else");
+		// Windows has these instead of permissions.
+		AclFileAttributeView rules = Files.getFileAttributeView(run, AclFileAttributeView.class);
+		if (WINDOWS && rules != null) {
+			if (rules.getAcl().stream().anyMatch(rule -> rule.type() == AclEntryType.ALLOW && !rule.principal().equals(me))) throw new IOException("other users can access it");
+			return;
 		}
 		Set<PosixFilePermission> open = Files.getPosixFilePermissions(run);
 		open.removeAll(Set.of(PosixFilePermission.OWNER_READ, PosixFilePermission.OWNER_WRITE, PosixFilePermission.OWNER_EXECUTE));

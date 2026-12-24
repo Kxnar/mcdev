@@ -45,7 +45,7 @@ def main(wanted):
         if wanted and not any(part in name for part in wanted):
             continue
         with tempfile.TemporaryDirectory(prefix="mcdev-release-real-") as folder:
-            done = subprocess.run([ROOT / "release-smoke/release_smoke.py", jar(folder), "--minecraft", settings["minecraft_version"],
+            done = subprocess.run([sys.executable, ROOT / "release-smoke/release_smoke.py", jar(folder), "--minecraft", settings["minecraft_version"],
                                    "--loader", settings["loader_version"], "--keep", *options, *more], stdout=subprocess.PIPE, text=True)
         result = json.loads(done.stdout)
         got = result.get("error", {}).get("code")

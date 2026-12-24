@@ -109,6 +109,8 @@ For display-free work, support `./gradlew -I "$MCDEV_HOME/dev.gradle" runServer`
 
 A client without a display (`MCDEV_HEADLESS=1`, Linux) draws for real: GLFW's null platform with EGL, or SDL's offscreen driver on 26.4. Versions with an older GLFW get 3.4.1 from Maven for the run.
 
+On Windows the same variable means an ordinary client whose window is never shown. That works on the non-interactive desktop of a service too. Nothing there takes a finished picture, and Vulkan waits a second for that in every frame, so from 26.2 on a hidden client does not hand its frames over. The rest differs in `cli/src/os/` and a few lines of `dev.gradle` and `Bridge.java`: access rules that name only the user in place of mode 700, a job object in place of marked processes, Ctrl+C in place of `SIGTERM`, and a lock that is probed by reading, because trying it could keep a starting game from getting it.
+
 **Seeds.** The server and the client thread each draw from a sequence of their own that starts at the seed, wherever Minecraft makes or uses a random source. Entity and animation clocks are lined up too, since mobs act on them. UUIDs stay unique.
 
 ### Changing a mod while it runs

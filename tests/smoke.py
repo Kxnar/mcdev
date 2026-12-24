@@ -531,7 +531,8 @@ def seeded_frames():
     for x in (-1, 1):
         mc("setblock", x, 65, 3, "minecraft:campfire")
     ensure("time set midnight")  # No clouds to speak of.
-    mc("wait", "frames", 90)  # The sky fades there.
+    time.sleep(3)  # The sky fades there, and 90 frames can be less than a second.
+    mc("wait", "frames", 90)
     films = []
     for seed in (5, 5, 6):
         done = mc("capture", "--frames", 30, "--fixed", "--fps", 20, "--stage", "world", "--seed", seed, timeout=60)

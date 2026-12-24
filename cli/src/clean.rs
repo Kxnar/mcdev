@@ -1,12 +1,12 @@
 //! Finds and removes what using mcdev left in a project.
 
 use crate::link::Error;
-use crate::run::{Run, lock_holder};
+use crate::os;
+use crate::run::Run;
 use serde_json::{Value, json};
 use std::fs;
 use std::io;
 use std::ops::Range;
-use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -225,7 +225,7 @@ fn in_use(dir: &Path) -> Result<bool, Error> {
         match fs::OpenOptions::new().read(true).write(true).open(&path) {
             Err(e) if e.kind() == io::ErrorKind::NotFound => {}
             Err(e) => return Err(failed(&path)(e)),
-            Ok(_) if lock_holder(&path).is_some() => return Ok(true),
+            Ok(_) if os::locked(&path) => return Ok(true),
             Ok(_) => {}
         }
     }
@@ -240,11 +240,20 @@ fn apply(root: &Path, base: &Path, plan: &Plan) -> Result<Option<PathBuf>, Error
     let time = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis();
     let project = root.file_name().unwrap_or_default().to_string_lossy();
     let backup = base.join("removed").join(format!("{project}-{time}"));
+    // The copies may hold what only the project's own directory protects.
+    let around = base.parent().unwrap_or(base);
+    fs::create_dir_all(around).map_err(failed(around))?;
+    for dir in [base, backup.parent().unwrap(), &backup] {
+        match os::create_private(dir) {
+            Err(e) if e.kind() != io::ErrorKind::AlreadyExists => return Err(failed(dir)(e)),
+            _ => {}
+        }
+    }
     // Everything is copied before anything changes.
     for file in &touched {
         let copy = backup.join(file.strip_prefix(root).unwrap_or(file));
         let parent = copy.parent().unwrap();
-        fs::DirBuilder::new().recursive(true).mode(0o700).create(parent).map_err(failed(parent))?;
+        fs::create_dir_all(parent).map_err(failed(parent))?;
         fs::copy(file, &copy).map_err(failed(&copy))?;
     }
     for edit in &plan.edits {

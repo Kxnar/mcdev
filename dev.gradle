@@ -5,12 +5,21 @@
 import groovy.json.JsonOutput
 import java.nio.channels.FileChannel
 import java.nio.channels.OverlappingFileLockException
+import java.nio.file.FileSystems
 import java.nio.file.Files
 import java.nio.file.LinkOption
 import java.nio.file.Path
 import java.nio.file.StandardCopyOption
 import java.nio.file.StandardOpenOption
+import java.nio.file.attribute.AclEntry
+import java.nio.file.attribute.AclEntryFlag
+import java.nio.file.attribute.AclEntryPermission
+import java.nio.file.attribute.AclEntryType
+import java.nio.file.attribute.AclFileAttributeView
+import java.nio.file.attribute.FileAttribute
 import java.nio.file.attribute.PosixFilePermissions
+import java.nio.file.attribute.UserPrincipal
+import java.nio.file.attribute.UserPrincipalNotFoundException
 import java.security.MessageDigest
 import java.util.zip.ZipFile
 
@@ -58,7 +67,39 @@ class PrepareRun implements Action<Task>, Serializable {
 	List<String> resources
 	List<JavaSources> java
 
+	/** Our account. Its name alone can also be that of the computer. */
+	private static UserPrincipal windowsUser() {
+		def accounts = FileSystems.default.userPrincipalLookupService
+		def name = System.getProperty('user.name')
+		try {
+			return accounts.lookupPrincipalByName(System.getenv('USERDOMAIN') + '\\' + name)
+		} catch (UserPrincipalNotFoundException ignored) {
+			return accounts.lookupPrincipalByName(name)
+		}
+	}
+
+	/** What mode 700 is elsewhere: one rule, for us, that everything made inside gets too. */
+	private static void makePrivateOnWindows(Path dir) {
+		def me = windowsUser()
+		if (!Files.exists(dir, LinkOption.NOFOLLOW_LINKS)) {
+			Files.createDirectories(dir.parent)
+			def rules = [AclEntry.newBuilder().setType(AclEntryType.ALLOW).setPrincipal(me).setPermissions(EnumSet.allOf(AclEntryPermission))
+					.setFlags(AclEntryFlag.FILE_INHERIT, AclEntryFlag.DIRECTORY_INHERIT).build()]
+			Files.createDirectory(dir, [name: { 'acl:acl' }, value: { rules }] as FileAttribute)
+			// It would belong to all administrators if Gradle runs as one.
+			Files.setOwner(dir, me)
+		}
+		def view = Files.getFileAttributeView(dir, AclFileAttributeView, LinkOption.NOFOLLOW_LINKS)
+		if (!Files.isDirectory(dir, LinkOption.NOFOLLOW_LINKS) || view.owner != me || view.acl.any { it.type() == AclEntryType.ALLOW && it.principal() != me }) {
+			throw new GradleException("mcdev: ${dir} must be a directory only you can access. Remove it, and mcdev makes it again")
+		}
+	}
+
 	private static void makePrivate(Path dir) {
+		if (System.getProperty('os.name').startsWith('Windows')) {
+			makePrivateOnWindows(dir)
+			return
+		}
 		if (!Files.exists(dir, LinkOption.NOFOLLOW_LINKS)) {
 			Files.createDirectories(dir.parent)
 			Files.createDirectory(dir, PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString('rwx------')))
@@ -71,7 +112,8 @@ class PrepareRun implements Action<Task>, Serializable {
 
 	void execute(Task task) {
 		def dir = Path.of(run)
-		makePrivate(Path.of(base))
+		// One that is there already may have the usual rules of Windows. Those inside have their own.
+		if (!System.getProperty('os.name').startsWith('Windows') || !Files.exists(Path.of(base))) makePrivate(Path.of(base))
 		makePrivate(Path.of(base, 'runs'))
 		makePrivate(dir)
 		if (dir.resolve('sock').toString().bytes.length > 107) {
@@ -152,7 +194,9 @@ def setUp = { Project project, config, File directory, Map<String, String> prope
 		config.systemProperties.putAll(properties)
 		config.programArguments.addAll(arguments)
 	} else {
-		config.runDir = project.projectDir.toPath().relativize(directory.toPath()).toString()
+		def from = project.projectDir.toPath(), to = directory.toPath()
+		if (from.root != to.root) throw new GradleException("mcdev: this version of Loom needs MCDEV_DIR on the project's drive, ${from.root}")
+		config.runDir = from.relativize(to).toString()
 		properties.each { key, value -> config.vmArg("-D${key}=${value}") }
 		config.programArgs(arguments)
 	}
@@ -167,7 +211,7 @@ def jetbrains = { Project project, int needed ->
 	def home = [21, 25].findAll { it >= needed }.collect { new File(toolkit, "jbr-${it}") }.find {
 		project.providers.fileContents(project.layout.projectDirectory.file(new File(it, 'release').path)).asText.present
 	}
-	home == null ? null : new File(home, 'bin/java')
+	home == null ? null : new File(home, System.getProperty('os.name').startsWith('Windows') ? 'bin/java.exe' : 'bin/java')
 }
 
 def configure = { Project project ->
@@ -177,7 +221,7 @@ def configure = { Project project ->
 	def base = new File(System.getenv('MCDEV_DIR') ?: "${System.getProperty('user.home')}/.cache/mcdev")
 	if (!base.absolute) throw new GradleException("mcdev: MCDEV_DIR '${base}' must be an absolute path")
 	// The CLI derives the same directory from the same two values.
-	def root = project.rootDir.canonicalPath
+	def root = project.rootDir.toPath().toRealPath().toString()
 	def digest = MessageDigest.getInstance('SHA-256').digest((root + '\0' + name).getBytes('UTF-8'))
 	def run = new File(base, "runs/${name}-${digest.encodeHex().toString().substring(0, 12)}")
 
@@ -202,10 +246,13 @@ def configure = { Project project ->
 	def asked = { String key -> System.getenv(key)?.toLowerCase() }
 	def linux = System.getProperty('os.name') == 'Linux'
 	def headless = asked('MCDEV_HEADLESS') in ['1', 'true']
-	if (headless && !linux) throw new GradleException('mcdev: MCDEV_HEADLESS only works on Linux. MCDEV_HIDDEN=1 keeps the window hidden here')
+	// Windows gives even a service a desktop of its own, so there a window that never shows does the same.
+	def unseen = headless && System.getProperty('os.name').startsWith('Windows')
+	if (unseen) headless = false
+	if (headless && !linux) throw new GradleException('mcdev: MCDEV_HEADLESS only works on Linux and Windows. MCDEV_HIDDEN=1 keeps the window hidden here')
 	// Without a display the game could only fail to start.
 	if (linux && asked('MCDEV_HEADLESS') == null && !System.getenv('DISPLAY') && !System.getenv('WAYLAND_DISPLAY')) headless = true
-	def hidden = headless || asked('MCDEV_HIDDEN') in ['1', 'true']
+	def hidden = headless || unseen || asked('MCDEV_HIDDEN') in ['1', 'true']
 
 	def render = asked('MCDEV_RENDER') ?: ''
 	if (!(render in ['', 'always', 'demand'])) throw new GradleException("mcdev: MCDEV_RENDER must be demand or always, not '${render}'")

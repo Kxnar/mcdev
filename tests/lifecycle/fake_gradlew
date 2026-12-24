@@ -18,5 +18,17 @@ digest = hashlib.sha256(f"{root}\0{name}".encode()).hexdigest()[:12]
 run = os.path.join(os.environ["MCDEV_DIR"], "runs", f"{name}-{digest}")
 # Like Gradle's daemon, the game is in a session of its own.
 game = subprocess.Popen([sys.executable, os.path.join(os.path.dirname(os.environ["FAKE_GAME"]), "fake_game.py"), run, mode], start_new_session=True)
-signal.signal(signal.SIGTERM, lambda *_: (game.terminate(), sys.exit(143)))
-sys.exit(game.wait())
+
+
+def end(*_):
+    # Windows has nothing that a game could ignore, so a hung one is left to mcdev.
+    if sys.platform != "win32" or mode != "hung":
+        game.terminate()
+    sys.exit(143)
+
+
+# Windows has Ctrl+C where others have this signal.
+signal.signal(signal.SIGINT if sys.platform == "win32" else signal.SIGTERM, end)
+while game.poll() is None:
+    time.sleep(0.05)
+sys.exit(game.returncode)

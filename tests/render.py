@@ -3,11 +3,13 @@
 
 Start it with MCDEV_HEADLESS=1 MCDEV_RENDER=demand, then: tests/render.py [NAME...]
 Or: tests/render.py --idle SECONDS, which only measures an idle game, however it was started.
-Needs ffmpeg and Linux. Pictures are kept if a check fails or KEEP is set.
+Needs ffmpeg. Pictures are kept if a check fails or KEEP is set.
 """
 import json, os, shutil, statistics, subprocess, sys, tempfile, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(HERE, "lifecycle"))
+from processes import WINDOWS, find, seconds_used
 FIXTURE = os.environ.get("FIXTURE", os.path.join(HERE, "fixture"))
 MCDEV = os.environ.get("MCDEV", os.path.join(HERE, "../dist/bin/mcdev"))
 CHECKS = []
@@ -69,6 +71,8 @@ def differing(a, b):
 def game():
     """The process that owns this run, by its lock on the run's directory."""
     run = os.environ.get("MCDEV_RUN", "dev")
+    if WINDOWS:
+        return next(pid for pid, (_, command) in find("MCDEV_RUN", run).items() if any(word.startswith("-Dmcdev.run=") or "KnotClient" in word or "devlaunchinjector" in word for word in command))
     for pid in filter(str.isdigit, os.listdir("/proc")):
         try:
             with open(f"/proc/{pid}/cmdline", "rb") as f:
@@ -82,7 +86,9 @@ def game():
 
 
 def usage(pid):
-    """Seconds of CPU so far, for the process and by thread name."""
+    """Seconds of CPU so far, for the process and, on Linux, by thread name."""
+    if WINDOWS:
+        return seconds_used(pid), {}
     def spent(path):
         with open(path) as f:
             name, rest = f.read().split("(", 1)[1].rsplit(")", 1)

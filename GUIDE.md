@@ -8,7 +8,7 @@ Hands and eyes for a coding agent inside a running Minecraft, for developing ord
 
 Your project is not changed. Without `-I`, Gradle runs and the built JAR contain nothing of this. The design and its limits are in [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md).
 
-Runs on Linux with Minecraft 1.20.1, 1.21.1, 1.21.11, 26.2 and 26.4.1. `dev.gradle` picks the bridge for your project's version and stops with a message for any other. The 1.x versions need Fabric Loader 0.16 or later, the 26.x versions 0.20.1.
+Runs on Linux and [Windows](#on-windows) with Minecraft 1.20.1, 1.21.1, 1.21.11, 26.2 and 26.4.1. `dev.gradle` picks the bridge for your project's version and stops with a message for any other. The 1.x versions need Fabric Loader 0.16 or later, the 26.x versions 0.20.1.
 
 ## Give this to your agent
 
@@ -27,9 +27,26 @@ Needs Rust, and Java 25 as `JAVA_HOME`. The game runs on whichever Java your pro
 export MCDEV_HOME="$PWD/dist" PATH="$PWD/dist/bin:$PATH"
 ```
 
+### On Windows
+
+Needs Windows 10 1809 or later, Rust with Microsoft's C++ build tools, and [Git for Windows](https://gitforwindows.org), whose Git Bash runs `build.sh` and `get-jbr.sh`. In Git Bash every command in this guide works as it is written. After `./build.sh` there, PowerShell works too:
+
+```powershell
+$env:MCDEV_HOME = "C:\path\to\mcdev\dist"
+$env:PATH = "$env:MCDEV_HOME\bin;$env:PATH"
+$env:MCDEV_HEADLESS = "1"
+.\gradlew.bat -I "$env:MCDEV_HOME\dev.gradle" runClient
+```
+
+- `MCDEV_HEADLESS=1` starts an ordinary client whose window never shows. It is silent and draws with your graphics driver, so the PC needs one for OpenGL or Vulkan.
+- It does not use your desktop, so it is meant to work over SSH and in services and scheduled tasks too. All tests pass on a non-interactive desktop like the one those get. It has not been tried yet with nobody signed in. Start Gradle with `--no-daemon` there, or the game may end up in a daemon from your own session, which ends when you sign out.
+- Start the Python scripts, such as the [tests](#tests), with `python` in front.
+- Save pictures with `--out`. Windows PowerShell changes the bytes of `mcdev shot > file.png`.
+- If `build.sh` or `gradlew` fails on `\r`, the checkout is from before Windows was supported. Clone it again.
+
 ## Try the example headlessly
 
-From the repository root, build with Rust and JDK 25 on Linux. Set `JAVA_HOME` to the JDK. Headless rendering uses Mesa.
+From the repository root, build with Rust and JDK 25. Set `JAVA_HOME` to the JDK. Headless rendering uses Mesa on Linux.
 
 ```sh
 ./build.sh
@@ -80,6 +97,8 @@ Have the agent host start `mcdev mcp` over stdio with the project as its working
 ```json
 { "mcpServers": { "mcdev": { "command": "/path/to/dist/bin/mcdev", "args": ["mcp"] } } }
 ```
+
+On Windows the command is `C:\\path\\to\\dist\\bin\\mcdev.exe`.
 
 If the host starts it elsewhere, set `MCDEV_PROJECT` to the project. The tools are `mc_run`, `mc_state`, `mc_tree`, `mc_act`, `mc_world`, `mc_wait`, `mc_screenshot`, `mc_record`, `mc_trace` and `mc_reload`. The server can start before the game and answers `not_running` until there is one. `mc_run` starts one without a window and stops it again. See [Starting and stopping the game over MCP](docs/lifecycle.md).
 
@@ -233,7 +252,7 @@ MCDEV_HEADLESS=1 ./gradlew -I "$MCDEV_HOME/dev.gradle" runClient
 
 Everything works as with a window, including pictures and input. Nothing is heard, but `mcdev state sounds` still tells what plays. It draws on the graphics card if there is one and needs Mesa's drivers. Others have not been tried.
 
-`MCDEV_HIDDEN=1` instead connects to your display and keeps the window hidden.
+`MCDEV_HIDDEN=1` instead connects to your display and keeps the window hidden. On [Windows](#on-windows) both do that.
 
 `MCDEV_RENDER=demand`, together with headless, draws only when something needs a frame and so uses less of the processor. See [docs/render.md](docs/render.md).
 
@@ -260,13 +279,15 @@ MCDEV_HEADLESS=1 MCDEV_RUN=v1_20_1 ./gradlew -I "$MCDEV_HOME/dev.gradle" -Pminec
 MCDEV_RUN=v1_20_1 ../smoke.py
 ```
 
+On Windows, `python tests/off_desktop.py COMMAND` runs a command away from your desktop, the way a service does. Put it in front of `./gradlew.bat --no-daemon ...` to test that.
+
 ## Showcase
 
 With a client running in `showcase/`, `scene.sh` builds the machines and `capture.sh` takes every picture and number on the landing page. It takes about 80 seconds and needs Python 3 and ffmpeg.
 
 ## Safety
 
-The bridge only acts in a development launch that `dev.gradle` started. It listens on a Unix socket in a directory only you can enter, never on the network. It opens only its own test world, and disables Microsoft sign-in and LAN publishing for the run. It offers no shell or file access, and the only code it loads is your project's own, but Minecraft commands can change that test world freely.
+The bridge only acts in a development launch that `dev.gradle` started. It listens on a Unix socket in a directory only you can enter, never on the network. Windows has such sockets too, and there the directory's access rules name only you. It opens only its own test world, and disables Microsoft sign-in and LAN publishing for the run. It offers no shell or file access, and the only code it loads is your project's own, but Minecraft commands can change that test world freely.
 
 ## Layout
 

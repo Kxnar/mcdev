@@ -8,6 +8,7 @@ Each check starts one or two games, one after the other. Names select checks.
 import os, shutil, struct, subprocess, sys, tempfile, time, zlib
 
 from mcp import HERE, Server
+from processes import WINDOWS, find, kill
 
 FIXTURE = os.environ.get("FIXTURE", os.path.join(HERE, "../fixture"))
 HOME = os.path.abspath(os.environ["MCDEV_HOME"])
@@ -18,22 +19,13 @@ PLACE = [2, 65, 2]
 
 def processes():
     """Gradle, its daemon, the worker and the game, but not the MCP server."""
-    found = {}
-    for pid in filter(str.isdigit, os.listdir("/proc")):
-        try:
-            if f"MCDEV_DIR={BASE}".encode() in open(f"/proc/{pid}/environ", "rb").read().split(b"\0"):
-                command = open(f"/proc/{pid}/cmdline", "rb").read().split(b"\0")
-                if b"mcp" not in command and command != [b""] and int(pid) != os.getpid():
-                    found[int(pid)] = command[-4:]
-        except OSError:
-            pass
-    return found
+    return find("MCDEV_DIR", BASE)
 
 
 def gone(seconds=90):
     end = time.monotonic() + seconds
     while left := processes():
-        assert time.monotonic() < end, left
+        assert time.monotonic() < end, {pid: command[-4:] for pid, (_, command) in left.items()}
         time.sleep(0.2)
 
 
@@ -87,7 +79,7 @@ def start_look_and_stop():
     width, height, different = colours(png)
     print(f"      screenshot {width}x{height}, {different} colours", flush=True)
     assert width > 300 and height > 200 and different > 50
-    displays = [k for p in processes() for k in open(f"/proc/{p}/environ", "rb").read().split(b"\0") if k.startswith((b"DISPLAY=", b"WAYLAND_DISPLAY=")) and b"KnotClient" in open(f"/proc/{p}/cmdline", "rb").read()]
+    displays = [k for environment, command in processes().values() for k in environment if k.startswith(("DISPLAY=", "WAYLAND_DISPLAY=")) and "KnotClient" in " ".join(command)]
     assert not displays, displays
     begun = time.monotonic()
     ended = server.call("mc_run", action="stop")
@@ -111,7 +103,7 @@ def killing_the_server_saves_the_world():
 
 
 def a_game_from_a_shell_survives():
-    command = [os.path.join(FIXTURE, "gradlew"), "--no-daemon", "-I", os.path.join(HOME, "dev.gradle"), "runClient"]
+    command = [os.path.join(FIXTURE, "gradlew.bat" if WINDOWS else "gradlew"), "--no-daemon", "-I", os.path.join(HOME, "dev.gradle"), "runClient"]
     with open(os.path.join(BASE, "shell.log"), "w") as log:
         shell = subprocess.Popen(command, cwd=FIXTURE, env={**os.environ, **ENV, "MCDEV_RUN": "shell", "MCDEV_HEADLESS": "1"}, stdin=subprocess.DEVNULL, stdout=log, stderr=log)
     server = Server(FIXTURE, **ENV)
@@ -139,7 +131,7 @@ try:
             print("ok    " + body.__name__, flush=True)
 finally:
     for pid in processes():
-        os.kill(pid, 15)
+        kill(pid)
     if os.environ.get("KEEP") or "MCDEV_DIR" in os.environ:
         print("      kept " + BASE)
     else:

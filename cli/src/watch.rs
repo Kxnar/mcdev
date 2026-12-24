@@ -29,7 +29,9 @@ fn scan(dir: &Path, found: &mut HashMap<PathBuf, SystemTime>) {
 
 /// `assets/example/lang/en_us.json` is the client file example:lang/en_us.json.
 fn resource(relative: &Path) -> Option<(ReloadAction, String)> {
-    let mut parts = relative.to_str()?.splitn(3, '/');
+    // Windows separates directories in another way than Minecraft.
+    let path = relative.iter().map(|part| part.to_str()).collect::<Option<Vec<_>>>()?.join("/");
+    let mut parts = path.splitn(3, '/');
     let action = match parts.next()? {
         "assets" => ReloadAction::Assets,
         "data" => ReloadAction::Data,

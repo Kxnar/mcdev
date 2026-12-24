@@ -1,5 +1,5 @@
 #!/bin/sh
-# Builds the toolkit into dist/. Needs Rust, and Java 25 as JAVA_HOME or on PATH.
+# Builds the toolkit into dist/. Needs Rust, and Java 25 as JAVA_HOME or on PATH. On Windows, run it in Git Bash.
 set -eu
 cd "$(dirname "$0")"
 (cd bridge && ./gradlew --quiet build)
@@ -7,7 +7,15 @@ target="${CARGO_TARGET_DIR:-$PWD/cli/target}"
 CARGO_TARGET_DIR="$target" cargo build --quiet --release --manifest-path cli/Cargo.toml
 mkdir -p dist/bin
 # Replace instead of overwriting: a running MCP host may still have the old file open.
-install -m 755 "$target/release/mcdev" dist/bin/mcdev
+case "$(uname -s)" in
+	MINGW* | MSYS* | CYGWIN*)
+		# Windows does not let go of a running program, but it can be renamed. The next build removes it.
+		rm -f dist/bin/mcdev.exe.old-* 2> /dev/null || true
+		if [ -e dist/bin/mcdev.exe ]; then mv dist/bin/mcdev.exe "dist/bin/mcdev.exe.old-$$"; fi
+		install -m 755 "$target/release/mcdev.exe" dist/bin/mcdev.exe
+		rm -f "dist/bin/mcdev.exe.old-$$" 2> /dev/null || true ;;
+	*) install -m 755 "$target/release/mcdev" dist/bin/mcdev ;;
+esac
 rm -f dist/mcdev-bridge*.jar
 for libs in bridge/versions/*/build/libs; do
 	version=$(basename "${libs%/build/libs}")
