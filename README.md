@@ -1,8 +1,10 @@
 ![mcdev — Simple headless testing for agent-driven Minecraft mod development](site/media/mcdev.svg)
 
-mcdev is a lightweight CLI and MCP server for testing Fabric mods on Linux. Your coding agent can launch Minecraft in a private world, reproduce a bug and show you the fix without opening a window.
+This is meant to be a simple and lightweight alternative to HeadlessMc and HeadlessMc MCP for Fabric mod development on Linux. The CLI gives agents access to a real Minecraft client so **they** can actually test, develop, and debug your mod.
 
-No changes to your Gradle files. Turn on [rendering on demand](docs/render.md) to save CPU while the agent edits code.
+It is simplistic and minimal by design. My philosophy is that as agents get better, they'll need less and less steering to be competent (in fact, they already are competent). By giving them a simple set of primitive CLI commands, they perform at their best.
+
+Your agent can use MCP to launch Minecraft in a private test world without opening a window or editing your Gradle files. Turn on [rendering on demand](docs/render.md) to save CPU while the agent writes code.
 
 [Agent setup prompt](GUIDE.md#give-this-to-your-agent) · [MCP tools](GUIDE.md#mcp) · [Example mod](showcase/)
 
@@ -10,15 +12,12 @@ No changes to your Gradle files. Turn on [rendering on demand](docs/render.md) t
 
 *Captured in [Heliograph](showcase/), the Fabric mod we built to test mcdev. [Watch the clip ↗](site/media/loop.mp4)*
 
-## One command, two views
+## Agent's "View"
 
-Each `mcdev step 20` advances the world and the kiln screen together. Watch the beams above and the progress bars below. Amber adds **20** points per step, Cyan **40** and Violet **80**.
+[![A display of mcdev's capabilities when used by an agent.](site/media/kiln.gif)](site/media/kiln.mp4)
 
-[![Three kilns run for 60 ticks. The amber kiln then appears beside the JSON for slot 3, the progress bar and the redstone button.](site/media/kiln.gif)](site/media/kiln.mp4)
-
-After 60 ticks, Violet has smelted one ingot and started the next. The agent then inspects the amber kiln.
-
-The right panel shows the JSON that `mcdev tree` returns for each highlighted element. Slot 3 holds 12 amethyst shards, and the progress bar reads 60 of 200. When the agent clicks `heliograph:kiln.mode.powered` by name, the button’s `value` changes from `0` to `1`.
+The right panel shows the JSON that `mcdev tree` returns for each highlighted element.
+When the agent clicks `heliograph:kiln.mode.powered` by name, the button’s `value` changes from `0` to `1`.
 
 [Watch in full resolution](site/media/kiln.mp4) · [How Heliograph exposes custom controls](GUIDE.md#naming-what-a-screen-draws-itself)
 
@@ -26,8 +25,10 @@ The right panel shows the JSON that `mcdev tree` returns for each highlighted el
 
 Your agent can replay the steps that triggered a bug, reload code or assets in the same world and compare screenshots before and after the fix. If the test fails again, it gets a screenshot and recent log warnings to investigate.
 
-## Check the release
+## Clean up before release
 
-The bridge stays out of your mod JAR. The optional [HeadlessMc smoke test](docs/release.md) launches the packaged JAR outside Loom and checks that your mod loads and the client enters a world.
+The mcdev bridge stays out of your mod JAR. If you added optional hooks to your mod, those do ship unless you remove them.
 
 [`mcdev clean`](GUIDE.md#removing-mcdev-from-a-project) previews the optional hooks, test files and snapshots you can remove before rebuilding. It flags other references for review and leaves Git history and published JARs untouched.
+
+You can also [test the JAR you're about to publish](docs/release.md). This optional check uses HeadlessMc to launch Minecraft outside Loom and verify that your mod loads and the client enters a world.
