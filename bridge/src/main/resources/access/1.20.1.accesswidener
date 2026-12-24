@@ -47,3 +47,6 @@ accessible	field	net/minecraft/client/sounds/SoundEngine	loaded	Z
 accessible	field	net/minecraft/client/sounds/SoundEngine	instanceToChannel	Ljava/util/Map;
 accessible	field	net/minecraft/client/sounds/WeighedSoundEvents	list	Ljava/util/List;
 accessible	field	net/minecraft/world/level/Level	threadSafeRandom	Lnet/minecraft/util/RandomSource;
+accessible	field	net/minecraft/client/renderer/LevelRenderer	renderChunksInFrustum	Lit/unimi/dsi/fastutil/objects/ObjectArrayList;
+accessible	class	net/minecraft/client/renderer/LevelRenderer$RenderChunkInfo
+accessible	field	net/minecraft/client/renderer/LevelRenderer$RenderChunkInfo	chunk	Lnet/minecraft/client/renderer/chunk/ChunkRenderDispatcher$RenderChunk;

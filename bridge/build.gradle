@@ -34,7 +34,7 @@ dependencies {
 def mixins = ['FallbackResourceManagerMixin', 'LivingEntityMixin', 'MinecraftServerMixin', 'MthMixin', 'RandomSourceMixin', 'RandomSupportMixin', 'ServerConnectionListenerMixin', 'ServerLevelMixin']
 if (stonecutter.eval(game, '<26.1')) mixins += ['EntityIdMixin']
 if (stonecutter.eval(game, '<1.20.5')) mixins += ['FrozenChunksMixin', 'FrozenLevelMixin', 'FrozenServerLevelMixin', 'FrozenServerMixin', 'ModPackMixin']
-def clientMixins = ['CameraMixin', 'ChatMixin', 'GameRendererMixin', 'HudMixin', 'InputConstantsMixin', 'IntegratedServerMixin', 'KeyboardHandlerMixin', 'MinecraftMixin', 'OpenScreenMixin', 'PingMixin', 'ScreenMixin', 'SoundEngineMixin', 'SpriteAnimationMixin', 'TooltipMixin', 'WindowMixin']
+def clientMixins = ['CameraMixin', 'ChatMixin', 'GameRendererMixin', 'HudMixin', 'InputConstantsMixin', 'IntegratedServerMixin', 'KeyboardHandlerMixin', 'MinecraftMixin', 'OpenScreenMixin', 'PingMixin', 'RenderOnDemandMixin', 'ScreenMixin', 'SoundEngineMixin', 'SpriteAnimationMixin', 'TooltipMixin', 'WindowMixin']
 if (stonecutter.eval(game, '<1.20.5')) clientMixins += ['FrozenClientLevelMixin', 'FrozenMinecraftMixin']
 if (stonecutter.eval(game, '<1.21.11')) clientMixins += ['DebugRendererMixin']
 if (stonecutter.eval(game, '<26.4')) clientMixins += ['GlfwMixin']

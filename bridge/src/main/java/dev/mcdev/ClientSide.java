@@ -25,6 +25,9 @@ public interface ClientSide {
 
 	JsonElement awaitFrames(Call call);
 
+	/** Draws what frames left out meanwhile would have prepared. */
+	void warmUp(Call call);
+
 	JsonElement reloadAssets(Call call);
 
 	JsonObject performance(Call call);

@@ -235,6 +235,8 @@ Everything works as with a window, including pictures and input. Nothing is hear
 
 `MCDEV_HIDDEN=1` instead connects to your display and keeps the window hidden.
 
+`MCDEV_RENDER=demand`, together with headless, draws only when something needs a frame and so uses less of the processor. See [docs/render.md](docs/render.md).
+
 ### Dedicated server
 
 ```sh

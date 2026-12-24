@@ -52,6 +52,7 @@ public final class View {
 	public static void apply(Camera camera) {
 		if (pose != null) pose.apply(camera);
 		//? if >=1.21.11 {
+		if (RenderOnDemand.moving()) return;
 		GizmoStyle style = GizmoStyle.stroke(0xFFFFD400, 4);
 		for (AABB box : highlighted()) Gizmos.cuboid(box, style).setAlwaysOnTop();
 		//?}

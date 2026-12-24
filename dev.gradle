@@ -207,6 +207,9 @@ def configure = { Project project ->
 	if (linux && asked('MCDEV_HEADLESS') == null && !System.getenv('DISPLAY') && !System.getenv('WAYLAND_DISPLAY')) headless = true
 	def hidden = headless || asked('MCDEV_HIDDEN') in ['1', 'true']
 
+	def render = asked('MCDEV_RENDER') ?: ''
+	if (!(render in ['', 'always', 'demand'])) throw new GradleException("mcdev: MCDEV_RENDER must be demand or always, not '${render}'")
+
 	def runs = project.extensions.getByName('loom').runs
 	['client', 'server'].each { kind ->
 		def config = runs.findByName(kind)
@@ -220,6 +223,7 @@ def configure = { Project project ->
 		]
 		if (hidden) properties['mcdev.hidden'] = 'true'
 		if (headless) properties['mcdev.headless'] = 'true'
+		if (kind == 'client' && render == 'demand') properties['mcdev.render'] = render
 		// A fixed offline name keeps the same player, and so the same inventory, across restarts.
 		def arguments = kind == 'client' && !argumentsOf(config).contains('--username') ? ['--username', 'mcdev'] : []
 		setUp(project, config, new File(run, kind), properties, arguments)
