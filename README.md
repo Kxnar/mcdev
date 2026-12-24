@@ -12,9 +12,11 @@ Your coding agent can launch the real Minecraft client headlessly, reproduce a b
 
 Each `mcdev step 20` advances the world and the kiln screen together. Watch the beams above and the progress bars below. Amber adds **20** points per step, Cyan **40** and Violet **80**.
 
-[![Three lens tests with matching kiln screens. After 60 ticks the agent inspects slot 3 and switches the amber kiln to redstone mode.](site/media/kiln.gif)](site/media/kiln.mp4)
+[![Three kilns run for 60 ticks. The amber kiln then appears beside the JSON for slot 3, the progress bar and the redstone button.](site/media/kiln.gif)](site/media/kiln.mp4)
 
-At 60 ticks, Violet has smelted one ingot and started the next. The agent then inspects slot 3, reads the amber kiln’s progress and clicks its redstone control by name.
+After 60 ticks, Violet has smelted one ingot and started the next. The agent then inspects the amber kiln.
+
+The right panel shows the JSON that `mcdev tree` returns for each highlighted element. Slot 3 holds 12 amethyst shards, and the progress bar reads 60 of 200. When the agent clicks `heliograph:kiln.mode.powered` by name, the button’s `value` changes from `0` to `1`.
 
 [Watch in full resolution](site/media/kiln.mp4) · [How Heliograph exposes custom controls](GUIDE.md#naming-what-a-screen-draws-itself)
 
