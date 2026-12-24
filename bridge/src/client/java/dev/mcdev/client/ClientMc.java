@@ -41,6 +41,8 @@ import net.minecraft.client.input.MouseButtonInfo;
 //?}
 //? if >=26.4 {
 import net.minecraft.client.gui.components.inventory.SlotWidget;
+import net.minecraft.world.phys.BlockHitResult;
+import net.minecraft.world.phys.HitResult;
 //?}
 
 /** What the client calls differently from one supported version to the next. Client thread only. */
@@ -372,6 +374,11 @@ final class ClientMc {
 		long sum = 1;
 		//? if >=26.4 {
 		long now = net.minecraft.util.Util.getMillis(), fade = Math.round(minecraft().options.chunkSectionFadeInTime().get() * 1000);
+		// After a teleport the build queue can be empty before the first mesh arrives.
+		// The client can already draw a block outline against an otherwise empty sky.
+		var client = minecraft();
+		if (client.hitResult instanceof BlockHitResult hit && hit.getType() == HitResult.Type.BLOCK
+			&& !client.levelRenderer.isSectionCompiledAndVisible(hit.getBlockPos(), fade)) return 0;
 		for (var section : minecraft().levelRenderer.visibleSections()) {
 			if (section.getVisibility(now, fade) < 1) return 0;
 			sum = sum * 31 + System.identityHashCode(section.getSectionMesh());
