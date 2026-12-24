@@ -1,14 +1,8 @@
 {
 	"required": true,
 	"package": "dev.mcdev.mixin",
-	"compatibilityLevel": "JAVA_25",
-	"mixins": [
-		"FallbackResourceManagerMixin",
-		"LivingEntityMixin",
-		"MinecraftServerMixin",
-		"ServerConnectionListenerMixin",
-		"ServerLevelMixin"
-	],
+	"compatibilityLevel": "JAVA_${java}",
+	"mixins": [${mixins}],
 	"injectors": {
 		"defaultRequire": 1
 	}

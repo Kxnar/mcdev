@@ -17,8 +17,8 @@
 	],
 	"accessWidener": "mcdev.accesswidener",
 	"depends": {
-		"fabricloader": ">=0.20.1",
-		"minecraft": "~26.4.1",
-		"java": ">=25"
+		"fabricloader": ">=${loader}",
+		"minecraft": "${minecraft}",
+		"java": ">=${java}"
 	}
 }

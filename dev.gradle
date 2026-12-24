@@ -2,19 +2,61 @@
 //   ./gradlew -I "$MCDEV_HOME/dev.gradle" runClient
 // It changes nothing in the project. Builds without -I are unaffected.
 
+import groovy.json.JsonOutput
 import java.nio.channels.FileChannel
 import java.nio.channels.OverlappingFileLockException
 import java.nio.file.Files
 import java.nio.file.LinkOption
 import java.nio.file.Path
+import java.nio.file.StandardCopyOption
 import java.nio.file.StandardOpenOption
 import java.nio.file.attribute.PosixFilePermissions
 import java.security.MessageDigest
+import java.util.zip.ZipFile
+
+/** What it takes to compile one source set the way Gradle does. The bridge reads it to reload Java. */
+class JavaSources implements Serializable {
+	List<String> sources, outputs, options
+	FileCollection classpath
+
+	Map describe() {
+		[sources: sources, outputs: outputs, options: options, classpath: classpath.files.collect { it.path }]
+	}
+}
+
+/** Lets the bridge replace classes and apply changed mixins again. Fabric's mixin library is such an agent itself. */
+class MixinAgent implements CommandLineArgumentProvider, Serializable {
+	@Internal
+	FileCollection classpath
+
+	Iterable<String> asArguments() {
+		def jar = classpath.files.find { it.name.startsWith('sponge-mixin-') && it.name.endsWith('.jar') }
+		jar == null ? [] : ["-javaagent:${jar.path}".toString()]
+	}
+}
+
+/** Minecraft before 26 ships a GLFW that can start without a display server but cannot draw then. A newer one can. */
+class NewerGlfw implements CommandLineArgumentProvider, Serializable {
+	@Classpath
+	FileCollection natives
+	@Internal
+	String directory
+
+	Iterable<String> asArguments() {
+		def library = new File(directory, 'libglfw.so')
+		new ZipFile(natives.singleFile).withCloseable { zip ->
+			def entry = zip.entries().find { it.name.endsWith('/libglfw.so') }
+			zip.getInputStream(entry).withCloseable { Files.copy(it, library.toPath(), StandardCopyOption.REPLACE_EXISTING) }
+		}
+		["-Dorg.lwjgl.glfw.libname=${library.path}".toString()]
+	}
+}
 
 /** Prepares the run directory just before the game starts. */
 class PrepareRun implements Action<Task>, Serializable {
 	String base, run, kind, project, name
 	List<String> resources
+	List<JavaSources> java
 
 	private static void makePrivate(Path dir) {
 		if (!Files.exists(dir, LinkOption.NOFOLLOW_LINKS)) {
@@ -48,6 +90,7 @@ class PrepareRun implements Action<Task>, Serializable {
 				def game = dir.resolve(kind)
 				makePrivate(game)
 				Files.write(dir.resolve('resources'), resources)
+				Files.writeString(dir.resolve('java.json'), JsonOutput.toJson(java.collect { it.describe() }))
 				kind == 'client' ? prepareClient(game) : prepareServer(game)
 			} finally {
 				lock.release()
@@ -87,10 +130,48 @@ class PrepareRun implements Action<Task>, Serializable {
 	}
 }
 
-def bridge = new File(initscript.sourceFile.parentFile, 'mcdev-bridge.jar').canonicalFile
+def toolkit = initscript.sourceFile.parentFile.canonicalFile
+
+def minecraftOf = { Project project -> project.configurations.findByName('minecraft')?.dependencies?.collect { it.version }?.find { it } }
+
+/** The bridge built for this project's Minecraft. */
+def bridgeFor = { Project project ->
+	def version = minecraftOf(project)
+	if (version == null) throw new GradleException("mcdev: ${project} does not say which Minecraft version it uses")
+	def jar = new File(toolkit, "mcdev-bridge-${version}.jar")
+	if (jar.file) return jar
+	def known = (toolkit.list() ?: []).findAll { it.startsWith('mcdev-bridge-') }.collect { it.substring('mcdev-bridge-'.length(), it.length() - '.jar'.length()) }.sort()
+	if (known.empty) throw new GradleException("mcdev: ${jar} is missing, build the toolkit first")
+	throw new GradleException("mcdev: Minecraft ${version} is not supported, only ${known.join(', ')}")
+}
+
+/** Loom moved its run settings to properties. Older versions have plain fields. */
+def setUp = { Project project, config, File directory, Map<String, String> properties, List<String> arguments ->
+	if (config.hasProperty('runDirectory')) {
+		config.runDirectory.set(directory)
+		config.systemProperties.putAll(properties)
+		config.programArguments.addAll(arguments)
+	} else {
+		config.runDir = project.projectDir.toPath().relativize(directory.toPath()).toString()
+		properties.each { key, value -> config.vmArg("-D${key}=${value}") }
+		config.programArgs(arguments)
+	}
+}
+def argumentsOf = { config -> config.hasProperty('programArguments') ? config.programArguments.get() : config.programArgs }
+def jvmArgumentsOf = { config -> config.hasProperty('jvmArguments') ? config.jvmArguments.get() : config.vmArgs }
+
+/** JetBrains' Java, which can change more of a running game. Used if get-jbr.sh put one here that is new enough. */
+def jetbrains = { Project project, int needed ->
+	if (System.getenv('MCDEV_JBR') in ['0', 'false']) return null
+	// Asked through Gradle, so that its configuration cache notices one that was fetched later.
+	def home = [21, 25].findAll { it >= needed }.collect { new File(toolkit, "jbr-${it}") }.find {
+		project.providers.fileContents(project.layout.projectDirectory.file(new File(it, 'release').path)).asText.present
+	}
+	home == null ? null : new File(home, 'bin/java')
+}
 
 def configure = { Project project ->
-	if (!bridge.file) throw new GradleException("mcdev: ${bridge} is missing, build the toolkit first")
+	def bridge = bridgeFor(project)
 	def name = System.getenv('MCDEV_RUN') ?: 'dev'
 	if (!(name ==~ /[A-Za-z0-9_-]{1,24}/)) throw new GradleException("mcdev: MCDEV_RUN '${name}' must be 1 to 24 letters, digits, - or _")
 	def base = new File(System.getenv('MCDEV_DIR') ?: "${System.getProperty('user.home')}/.cache/mcdev")
@@ -104,26 +185,75 @@ def configure = { Project project ->
 		set.resources.srcDirs.findAll { it.directory }.collect { "${it.canonicalPath}\t${set.output.resourcesDir.absolutePath}".toString() }
 	}
 
+	def java = project.extensions.getByName('sourceSets').collect { set ->
+		def compile = project.tasks.getByName(set.compileJavaTaskName)
+		def level = compile.options.release.orNull
+		def options = level != null ? ['--release', level.toString()] : ['-source', compile.sourceCompatibility, '-target', compile.targetCompatibility]
+		// The first output is where Java goes. Kotlin and others follow.
+		def main = set.java.classesDirectory.get().asFile
+		def kotlin = set.extensions.findByName('kotlin')?.srcDirs ?: []
+		new JavaSources(
+			sources: (set.java.srcDirs + kotlin).collect { it.path }.unique(),
+			outputs: ([main] + set.output.classesDirs.files).collect { it.path }.unique(),
+			options: options + compile.options.compilerArgs.collect { it.toString() }.findAll { !it.startsWith('-A') },
+			classpath: set.compileClasspath)
+	}
+
+	def asked = { String key -> System.getenv(key)?.toLowerCase() }
+	def linux = System.getProperty('os.name') == 'Linux'
+	def headless = asked('MCDEV_HEADLESS') in ['1', 'true']
+	if (headless && !linux) throw new GradleException('mcdev: MCDEV_HEADLESS only works on Linux. MCDEV_HIDDEN=1 keeps the window hidden here')
+	// Without a display the game could only fail to start.
+	if (linux && asked('MCDEV_HEADLESS') == null && !System.getenv('DISPLAY') && !System.getenv('WAYLAND_DISPLAY')) headless = true
+	def hidden = headless || asked('MCDEV_HIDDEN') in ['1', 'true']
+
 	def runs = project.extensions.getByName('loom').runs
 	['client', 'server'].each { kind ->
 		def config = runs.findByName(kind)
 		if (config == null) return
-		config.runDirectory.set(new File(run, kind))
-		def mods = [config.systemProperties.get()['fabric.addMods']]
-		mods += config.jvmArguments.get().findAll { it.startsWith('-Dfabric.addMods=') }.collect { it.substring('-Dfabric.addMods='.length()) }
-		config.systemProperties.put('fabric.addMods', (mods.findAll { it } + bridge.path).join(File.pathSeparator))
-		config.systemProperties.put('mcdev.run', run.path)
-		config.systemProperties.put('mcdev.resources', new File(run, 'resources').path)
+		def mods = config.hasProperty('systemProperties') ? [config.systemProperties.get()['fabric.addMods']] : []
+		mods += jvmArgumentsOf(config).findAll { it.startsWith('-Dfabric.addMods=') }.collect { it.substring('-Dfabric.addMods='.length()) }
+		def properties = [
+			'fabric.addMods': (mods.findAll { it } + bridge.path).join(File.pathSeparator),
+			'mcdev.run': run.path,
+			'mcdev.resources': new File(run, 'resources').path,
+		]
+		if (hidden) properties['mcdev.hidden'] = 'true'
+		if (headless) properties['mcdev.headless'] = 'true'
 		// A fixed offline name keeps the same player, and so the same inventory, across restarts.
-		if (kind == 'client' && !config.programArguments.get().contains('--username')) config.programArguments.addAll('--username', 'mcdev')
+		def arguments = kind == 'client' && !argumentsOf(config).contains('--username') ? ['--username', 'mcdev'] : []
+		setUp(project, config, new File(run, kind), properties, arguments)
 
-		def action = new PrepareRun(base: base.path, run: run.path, kind: kind, project: root, name: name, resources: resources)
+		def action = new PrepareRun(base: base.path, run: run.path, kind: kind, project: root, name: name, resources: resources, java: java)
 		def prepare = project.tasks.register("mcdevPrepare${kind.capitalize()}") { it.doLast(action) }
 		// Loom creates the game directory while configuring the launch, so claim it before that.
 		project.tasks.configureEach { if (it.name.startsWith('configure')) it.mustRunAfter(prepare) }
 		project.tasks.named("run${kind.capitalize()}").configure {
-			it.microsoftAuthenticationEnabled.set(false)
+			if (it.hasProperty('microsoftAuthenticationEnabled')) it.microsoftAuthenticationEnabled.set(false)
 			it.dependsOn(prepare)
+			// Loom's own choice of Java, without reading it, because it cannot be changed after that.
+			def wanted = project.extensions.getByName('java').toolchain.languageVersion.orNull
+			def better = jetbrains(project, wanted == null ? JavaVersion.current().majorVersion as int : wanted.asInt())
+			if (better != null) {
+				it.javaLauncher.set((JavaLauncher) null)
+				it.executable = better.path
+				it.jvmArgs('-XX:+AllowEnhancedClassRedefinition')
+				// Up to at least 25.0.5.1-b635.122 the compiler stops the game when a type profile names a class
+				// from before a reload ("old method not detected", related to JBR-10786), so it goes without them.
+				if (better.path.contains('jbr-25')) it.jvmArgs('-XX:-UseTypeProfile', '-XX:TypeProfileLevel=0')
+				println "mcdev: running on ${better.parentFile.parentFile}"
+			}
+			if (kind == 'client' && hidden) it.environment('ALSOFT_DRIVERS', 'null')
+			if (kind == 'client' && headless) {
+				it.environment('SDL_VIDEODRIVER', 'offscreen')
+				if (minecraftOf(project).startsWith('1.')) {
+					def arm = System.getProperty('os.arch') == 'aarch64' ? '-arm64' : ''
+					def natives = project.configurations.detachedConfiguration(project.dependencies.create("org.lwjgl:lwjgl-glfw:3.4.1:natives-linux${arm}"))
+					natives.transitive = false
+					it.jvmArgumentProviders.add(new NewerGlfw(natives: natives, directory: run.path))
+				}
+			}
+			if (!it.jvmArgs.any { it.contains('sponge-mixin') }) it.jvmArgumentProviders.add(new MixinAgent(classpath: it.classpath))
 		}
 	}
 }

@@ -8,7 +8,13 @@ CARGO_TARGET_DIR="$target" cargo build --quiet --release --manifest-path cli/Car
 mkdir -p dist/bin
 # Replace instead of overwriting: a running MCP host may still have the old file open.
 install -m 755 "$target/release/mcdev" dist/bin/mcdev
-install -m 644 bridge/build/libs/mcdev-bridge-*.jar dist/mcdev-bridge.jar
+rm -f dist/mcdev-bridge*.jar
+for libs in bridge/versions/*/build/libs; do
+	version=$(basename "${libs%/build/libs}")
+	newest=$(ls -t "$libs"/mcdev-bridge-"$version"-*.jar | head -n 1)
+	install -m 644 "$newest" "dist/mcdev-bridge-$version.jar"
+done
 install -m 644 dev.gradle dist/dev.gradle
+install -m 755 get-jbr.sh dist/get-jbr.sh
 echo "Built $PWD/dist"
 echo "export MCDEV_HOME=$PWD/dist PATH=$PWD/dist/bin:\$PATH"

@@ -13,6 +13,7 @@ import com.mojang.blaze3d.platform.InputConstants;
 import dev.mcdev.Args;
 import dev.mcdev.Call;
 import dev.mcdev.Failure;
+import dev.mcdev.Mc;
 import dev.mcdev.Reads;
 import dev.mcdev.World;
 import net.minecraft.client.KeyMapping;
@@ -36,6 +37,8 @@ final class Actions {
 	private static final int MAX_TICKS = 1200;
 	/** How long an aimed press may wait for the game to act on it, in ticks. */
 	private static final int FIRE_TICKS = 20;
+	/** How much of a frame looking for a way may take. */
+	private static final long SEARCH_NANOS = 15_000_000;
 	private static final double ARRIVED = 0.35, FOLLOW_DISTANCE = 2;
 
 	private enum Action { LOOK, MOVE, USE, ATTACK, PLACE, INTERACT, KEY, CLICK, TYPE, HOVER, DRAG, SCROLL, DIG, GOTO, FOLLOW }
@@ -64,7 +67,7 @@ final class Actions {
 			case DRAG -> args.only("slot", "xy", "to_slot", "to_xy", "revision", "button", "modifiers");
 			case SCROLL -> args.only("amount", "slot", "widget", "part", "xy", "revision", "modifiers");
 			case DIG -> args.only("pos", "face");
-			case GOTO -> args.only("pos", "sprint");
+			case GOTO -> args.only("pos", "via", "sprint");
 			case FOLLOW -> args.only("uuid", "ticks", "sprint");
 		}
 		try (Held held = new Held()) {
@@ -83,8 +86,8 @@ final class Actions {
 				case DRAG -> drag(call, held);
 				case SCROLL -> scroll(call);
 				case DIG -> dig(call, held);
-				case GOTO -> walk(call, held, null);
-				case FOLLOW -> walk(call, held, Reads.parseUuid(args.string("uuid")));
+				case GOTO -> travel(call, held);
+				case FOLLOW -> follow(call, held, Reads.parseUuid(args.string("uuid")));
 			};
 			// Let the server handle what was sent, so the caller's next read shows its effect.
 			if (World.loaded()) World.THREAD.next(call, 2);
@@ -110,12 +113,12 @@ final class Actions {
 	/** The player, if nothing stands between it and the world. */
 	private static Minecraft free() {
 		Minecraft minecraft = ClientBridge.inWorld();
-		if (minecraft.gui.screen() != null) {
+		if (ClientMc.screen() != null) {
 			JsonObject detail = new JsonObject();
-			detail.add("screen", Screens.describe(minecraft.gui.screen()));
+			detail.add("screen", Screens.describe(ClientMc.screen()));
 			throw new Failure("screen_open", "close the open screen first, for example with key escape", detail);
 		}
-		if (minecraft.gui.overlay() != null) throw new Failure("not_ready", "resources are loading");
+		if (ClientMc.overlay() != null) throw new Failure("not_ready", "resources are loading");
 		return minecraft;
 	}
 
@@ -193,7 +196,7 @@ final class Actions {
 		ClientBridge.TICK.next(call, 1);
 		return ClientBridge.TICK.run(call, () -> {
 			Minecraft minecraft = ClientBridge.inWorld();
-			minecraft.pick(1.0F);
+			ClientMc.pick();
 			JsonObject out = dispatched();
 			out.addProperty("yaw", World.round(net.minecraft.util.Mth.wrapDegrees(minecraft.player.getYRot())));
 			out.addProperty("pitch", World.round(minecraft.player.getXRot()));
@@ -313,7 +316,7 @@ final class Actions {
 		BlockState before = ClientBridge.TICK.run(call, () -> {
 			Minecraft minecraft = free();
 			BlockState state = minecraft.level.getBlockState(pos);
-			if (!minecraft.player.hasInfiniteMaterials() && state.getDestroyProgress(minecraft.player, minecraft.level, pos) <= 0) {
+			if (!ClientMc.infiniteMaterials(minecraft.player) && state.getDestroyProgress(minecraft.player, minecraft.level, pos) <= 0) {
 				throw new Failure("unbreakable", BlockStateParser.serialize(state) + " cannot be mined");
 			}
 			return state;
@@ -351,10 +354,102 @@ final class Actions {
 
 	// Walking.
 
-	private static JsonObject walk(Call call, Held held, UUID leader) {
+	/** Presses a key only when its state changes. */
+	private static void hold(Held held, InputConstants.Key key, boolean[] down, boolean wanted) {
+		if (down[0] == wanted) return;
+		down[0] = wanted;
+		if (wanted) held.press(key);
+		else held.release(key);
+	}
+
+	private static JsonObject travel(Call call, Held held) {
 		Args args = call.args;
-		BlockPos pos = leader == null ? args.pos("pos") : null;
-		int ticks = leader == null ? Integer.MAX_VALUE : args.integer("ticks", 1, 72_000, 200);
+		List<BlockPos> stops = new ArrayList<>(args.has("via") ? args.positions("via", 64) : List.of());
+		stops.add(args.pos("pos"));
+		boolean sprint = args.flag("sprint", false);
+		settle(call, null);
+		if (sprint) {
+			ClientBridge.TICK.run(call, () -> {
+				held.press(Input.bound(free().options.keySprint));
+				return true;
+			});
+		}
+		int steps = 0, replans = 0;
+		for (BlockPos stop : stops) {
+			int tries = 0;
+			while (true) {
+				ClientBridge.TICK.await(call, () -> "the player did not land", () -> free().player.onGround() ? Boolean.TRUE : null);
+				Route route = ClientBridge.TICK.run(call, () -> new Route(free().level, free().player, stop));
+				while (!ClientBridge.TICK.run(call, () -> route.search(SEARCH_NANOS))) {
+					// The game goes on drawing between slices.
+				}
+				List<Route.Step> way = ClientBridge.TICK.run(call, route::steps);
+				if (along(call, held, way)) {
+					steps += way.size() - 1;
+					break;
+				}
+				replans++;
+				if (++tries > 3) {
+					JsonObject detail = new JsonObject();
+					detail.add("position", ClientBridge.TICK.run(call, () -> Reads.vec(ClientBridge.inWorld().player.position())));
+					throw new Failure("obstructed", "the player keeps getting stuck on the way to " + stop.toShortString(), detail);
+				}
+			}
+		}
+		held.close();
+		JsonObject out = dispatched();
+		out.addProperty("outcome", "arrived");
+		out.addProperty("steps", steps);
+		out.addProperty("replans", replans);
+		out.add("position", ClientBridge.TICK.run(call, () -> Reads.vec(ClientBridge.inWorld().player.position())));
+		return out;
+	}
+
+	/** Walks from step to step. False if the player got stuck or left the way, so it needs a new one. */
+	private static boolean along(Call call, Held held, List<Route.Step> way) {
+		InputConstants.Key[] keys = ClientBridge.TICK.run(call, () -> new InputConstants.Key[] {Input.bound(free().options.keyUp), Input.bound(free().options.keyJump)});
+		boolean[] walking = {false}, jumping = {false};
+		// The first step is where the player already stands.
+		int[] at = {Math.min(1, way.size() - 1)}, stuck = {0};
+		double[] best = {Double.MAX_VALUE};
+		return ClientBridge.TICK.await(call, () -> "the walk did not finish in time", () -> {
+			LocalPlayer player = free().player;
+			while (true) {
+				Vec3 goal = way.get(at[0]).point(), left = goal.subtract(player.position());
+				double flat = Math.sqrt(left.x * left.x + left.z * left.z);
+				boolean last = at[0] == way.size() - 1;
+				if (flat < (last ? ARRIVED : 0.45) && Math.abs(left.y) < 0.6) {
+					if (!last) {
+						at[0]++;
+						stuck[0] = 0;
+						best[0] = Double.MAX_VALUE;
+						continue;
+					}
+				} else {
+					boolean lost = player.onGround() && Math.abs(left.y) > 1.3 && left.y > 0;
+					if (left.length() < best[0] - 0.02) {
+						best[0] = left.length();
+						stuck[0] = 0;
+					} else if (++stuck[0] > 20) {
+						lost = true;
+					}
+					if (!lost) {
+						if (flat > 0.1) Aim.turn(player, Math.toDegrees(Math.atan2(left.z, left.x)) - 90, 0);
+						hold(held, keys[0], walking, flat > 0.2);
+						hold(held, keys[1], jumping, left.y > 0.6 && player.onGround() && flat < 1.5);
+						return null;
+					}
+				}
+				hold(held, keys[0], walking, false);
+				hold(held, keys[1], jumping, false);
+				return flat < ARRIVED && last;
+			}
+		});
+	}
+
+	private static JsonObject follow(Call call, Held held, UUID leader) {
+		Args args = call.args;
+		int ticks = args.integer("ticks", 1, 72_000, 200);
 		boolean sprint = args.flag("sprint", false);
 		settle(call, null);
 		InputConstants.Key forward = ClientBridge.TICK.run(call, () -> {
@@ -368,25 +463,19 @@ final class Actions {
 		String outcome = ClientBridge.TICK.await(call, late, () -> {
 			Minecraft minecraft = free();
 			LocalPlayer player = minecraft.player;
-			Entity target = leader == null ? null : minecraft.level.getEntity(leader);
-			if (leader != null && (target == null || target.isRemoved())) return "target_lost";
+			Entity target = Aim.look(minecraft, leader);
+			if (target == null || target.isRemoved()) return "target_lost";
 			if (++passed[0] > ticks) return "followed";
-			Vec3 goal = target == null ? Vec3.atBottomCenterOf(pos) : target.position();
-			Vec3 way = goal.subtract(player.position());
+			Vec3 way = target.position().subtract(player.position());
 			double distance = Math.sqrt(way.x * way.x + way.z * way.z);
-			boolean near = distance < (target == null ? ARRIVED : FOLLOW_DISTANCE);
-			if (near && target == null) return Math.abs(way.y) < 1 ? "arrived" : "wrong_height";
-			if (near == walking[0]) {
-				walking[0] = !near;
-				if (near) held.release(forward);
-				else held.press(forward);
-			}
+			boolean near = distance < FOLLOW_DISTANCE;
+			hold(held, forward, walking, !near);
 			if (near) {
 				stuck[0] = 0;
 				best[0] = Double.MAX_VALUE;
 				return null;
 			}
-			if (target != null && distance > best[0] + 0.5) best[0] = distance;
+			if (distance > best[0] + 0.5) best[0] = distance;
 			Aim.turn(player, Math.toDegrees(Math.atan2(way.z, way.x)) - 90, 0);
 			if (distance < best[0] - 0.02) {
 				best[0] = distance;
@@ -403,10 +492,9 @@ final class Actions {
 			JsonObject out = dispatched();
 			out.addProperty("outcome", outcome);
 			out.add("position", Reads.vec(ClientBridge.inWorld().player.position()));
-			if (leader != null && Minecraft.getInstance().level.getEntity(leader) instanceof Entity target) {
-				out.addProperty("distance", World.round(target.distanceTo(ClientBridge.inWorld().player)));
-			}
-			if (!outcome.equals("arrived") && !outcome.equals("followed")) throw new Failure(outcome, "the walk stopped: " + outcome.replace('_', ' '), out);
+			Entity target = Aim.look(Minecraft.getInstance(), leader);
+			if (target != null) out.addProperty("distance", World.round(target.distanceTo(ClientBridge.inWorld().player)));
+			if (!outcome.equals("followed")) throw new Failure(outcome, "the walk stopped: " + outcome.replace('_', ' '), out);
 			return out;
 		});
 	}
@@ -435,7 +523,7 @@ final class Actions {
 	private static JsonObject type(Call call) {
 		String text = call.args.string("text");
 		ClientBridge.TICK.run(call, () -> {
-			if (Minecraft.getInstance().gui.screen() == null) throw new Failure("no_screen", "no screen is open to type into");
+			if (ClientMc.screen() == null) throw new Failure("no_screen", "no screen is open to type into");
 			if (call.args.has("revision")) Screens.requireRevision(call.args.revision());
 			Input.type(text);
 			return true;
@@ -449,7 +537,7 @@ final class Actions {
 		return ClientBridge.TICK.run(call, () -> {
 			JsonObject out = dispatched();
 			more.accept(out);
-			out.add("screen", Screens.describe(Minecraft.getInstance().gui.screen()));
+			out.add("screen", Screens.describe(ClientMc.screen()));
 			out.addProperty("revision", Screens.revision());
 			return out;
 		});
@@ -508,11 +596,7 @@ final class Actions {
 	}
 
 	private static InputConstants.Key button(Args args) {
-		return Input.button(switch (args.choice("button", Button.class, Button.LEFT)) {
-			case LEFT -> 1;
-			case MIDDLE -> 2;
-			case RIGHT -> 3;
-		});
+		return Input.button(ClientMc.button(args.choice("button", Button.class, Button.LEFT).name().toLowerCase(java.util.Locale.ROOT)));
 	}
 
 	private static JsonObject click(Call call, Held held) {
@@ -584,7 +668,7 @@ final class Actions {
 	private static JsonObject scroll(Call call) {
 		Args args = call.args;
 		double amount = args.number("amount", -100, 100);
-		boolean onScreen = ClientBridge.TICK.run(call, () -> Minecraft.getInstance().gui.screen() != null);
+		boolean onScreen = ClientBridge.TICK.run(call, () -> ClientMc.screen() != null);
 		if (onScreen) {
 			long revision = args.revision();
 			if (aimed(args)) pointAt(call, revision);
@@ -605,7 +689,7 @@ final class Actions {
 		ClientBridge.TICK.next(call, 1);
 		return ClientBridge.TICK.run(call, () -> {
 			JsonObject out = dispatched();
-			out.addProperty("selected_slot", ClientBridge.inWorld().player.getInventory().getSelectedSlot());
+			out.addProperty("selected_slot", Mc.selectedSlot(ClientBridge.inWorld().player));
 			return out;
 		});
 	}

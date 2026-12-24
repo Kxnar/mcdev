@@ -29,7 +29,7 @@ final class Aim {
 	}
 
 	static void turn(LocalPlayer player, double yaw, double pitch) {
-		double right = Mth.wrapDegrees(yaw - player.getYRot()), down = Math.clamp(pitch, -90.0, 90.0) - player.getXRot();
+		double right = Mth.wrapDegrees(yaw - player.getYRot()), down = Math.max(-90, Math.min(90, pitch)) - player.getXRot();
 		player.turn(right / DEGREES_PER_UNIT, down / DEGREES_PER_UNIT);
 	}
 
@@ -52,7 +52,7 @@ final class Aim {
 	private static Vec3 visible(Minecraft minecraft, BlockPos pos, Direction face) {
 		LocalPlayer player = minecraft.player;
 		Vec3 eye = player.getEyePosition();
-		double range = player.blockInteractionRange();
+		double range = ClientMc.blockReach(player);
 		BlockState state = minecraft.level.getBlockState(pos);
 		for (AABB local : state.getShape(minecraft.level, pos, CollisionContext.of(player)).toAabbs()) {
 			AABB box = local.move(pos);
@@ -86,7 +86,7 @@ final class Aim {
 
 	private static Failure unreachable(Minecraft minecraft, BlockPos pos, String what) {
 		double distance = Math.sqrt(new AABB(pos).distanceToSqr(minecraft.player.getEyePosition()));
-		double range = minecraft.player.blockInteractionRange();
+		double range = ClientMc.blockReach(minecraft.player);
 		if (distance > range) return new Failure("out_of_reach", String.format(java.util.Locale.ROOT, "%s is %.1f blocks away and the reach is %.1f", pos.toShortString(), distance, range));
 		return new Failure("not_visible", what);
 	}
@@ -104,7 +104,7 @@ final class Aim {
 
 	/** Faces a neighbour so that using a block item fills pos. */
 	static Predicate<HitResult> support(Minecraft minecraft, BlockPos pos, Direction face) {
-		if (!minecraft.level.getBlockState(pos).canBeReplaced()) throw new Failure("occupied", pos.toShortString() + " already holds " + Reads.block(minecraft.level, pos).get("block").getAsString());
+		if (!minecraft.level.getBlockState(pos).canBeReplaced()) throw new Failure("occupied", pos.toShortString() + " already holds " + Reads.block(minecraft.level, pos).get("state").getAsString());
 		Direction[] sides = {Direction.UP, Direction.NORTH, Direction.SOUTH, Direction.WEST, Direction.EAST, Direction.DOWN};
 		for (Direction side : face == null ? sides : new Direction[] {face}) {
 			BlockPos neighbour = pos.relative(side.getOpposite());
@@ -116,26 +116,36 @@ final class Aim {
 		throw unreachable(minecraft, pos, "no neighbouring face to place against at " + pos.toShortString() + " is visible from here");
 	}
 
+	/** The entity, or null when the client does not see it. */
+	static Entity look(Minecraft minecraft, UUID uuid) {
+		//? if >=1.21.11 {
+		return minecraft.level.getEntity(uuid);
+		//?} else {
+		/*for (Entity entity : minecraft.level.entitiesForRendering()) if (entity.getUUID().equals(uuid)) return entity;
+		return null;
+		*///?}
+	}
+
 	static Entity find(Minecraft minecraft, UUID uuid) {
-		Entity entity = minecraft.level.getEntity(uuid);
+		Entity entity = look(minecraft, uuid);
 		if (entity == null) throw new Failure("not_found", "the client does not see entity " + uuid);
 		return entity;
 	}
 
 	static Predicate<HitResult> entity(Minecraft minecraft, UUID uuid) {
 		Entity entity = find(minecraft, uuid);
-		if (!minecraft.player.isWithinEntityInteractionRange(entity, 0)) throw new Failure("out_of_reach", uuid + " is out of reach");
+		if (!ClientMc.canReach(minecraft.player, entity)) throw new Failure("out_of_reach", uuid + " is out of reach");
 		AABB box = entity.getBoundingBox();
 		for (double height : SAMPLES) {
 			at(minecraft.player, new Vec3(entity.getX(), Mth.lerp(height, box.minY, box.maxY), entity.getZ()));
-			minecraft.pick(1.0F);
+			ClientMc.pick();
 			if (onEntity(uuid).test(minecraft.hitResult)) return onEntity(uuid);
 		}
 		throw new Failure("not_visible", uuid + " is not visible from here");
 	}
 
 	private static Predicate<HitResult> checked(Minecraft minecraft, Predicate<HitResult> expected) {
-		minecraft.pick(1.0F);
+		ClientMc.pick();
 		if (!expected.test(minecraft.hitResult)) throw new Failure("not_visible", "something else is under the crosshair: " + Observe.hit(minecraft.hitResult));
 		return expected;
 	}

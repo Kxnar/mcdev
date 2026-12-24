@@ -59,6 +59,14 @@ public final class GameThread {
 		this.executor = executor;
 	}
 
+	/** Starts a thread that never keeps the game open. */
+	public static Thread start(String name, Runnable body) {
+		Thread thread = new Thread(body, name);
+		thread.setDaemon(true);
+		thread.start();
+		return thread;
+	}
+
 	/** Runs the body on the game thread between ticks. */
 	public <T> T run(Call call, Callable<T> body) {
 		Executor target = this.executor.get();

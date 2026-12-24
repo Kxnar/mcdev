@@ -51,6 +51,8 @@ public final class Bridge implements ModInitializer, DedicatedServerModInitializ
 			FileLock lock = lockFile.tryLock();
 			if (lock == null) throw new IOException("another game already owns this run");
 			Substitutions.init();
+			Randomness.init();
+			JavaReload.remember();
 		} catch (IOException e) {
 			throw new IllegalStateException("mcdev cannot own " + run + ": " + e.getMessage(), e);
 		}

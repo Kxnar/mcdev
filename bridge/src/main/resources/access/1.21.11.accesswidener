@@ -1,0 +1,46 @@
+accessWidener	v2	named
+accessible	field	net/minecraft/world/item/ItemStack	item	Lnet/minecraft/world/item/Item;
+accessible	field	net/minecraft/server/network/ServerGamePacketListenerImpl	awaitingPositionFromClient	Lnet/minecraft/world/phys/Vec3;
+accessible	field	net/minecraft/client/MouseHandler	ignoreFirstMove	Z
+accessible	field	net/minecraft/client/Minecraft	missTime	I
+accessible	field	net/minecraft/client/gui/screens/Screen	renderables	Ljava/util/List;
+accessible	field	net/minecraft/client/gui/screens/inventory/tooltip/ClientTextTooltip	text	Lnet/minecraft/util/FormattedCharSequence;
+accessible	method	net/minecraft/client/Camera	setPosition	(Lnet/minecraft/world/phys/Vec3;)V
+accessible	method	net/minecraft/client/Camera	setRotation	(FF)V
+accessible	method	com/mojang/blaze3d/platform/NativeImage	writeToChannel	(Ljava/nio/channels/WritableByteChannel;)Z
+accessible	field	net/minecraft/client/KeyMapping	key	Lcom/mojang/blaze3d/platform/InputConstants$Key;
+accessible	field	net/minecraft/client/gui/screens/inventory/AbstractContainerScreen	leftPos	I
+accessible	field	net/minecraft/client/gui/screens/inventory/AbstractContainerScreen	topPos	I
+accessible	field	net/minecraft/client/gui/screens/inventory/AbstractContainerScreen	hoveredSlot	Lnet/minecraft/world/inventory/Slot;
+accessible	method	net/minecraft/client/MouseHandler	onButton	(JLnet/minecraft/client/input/MouseButtonInfo;I)V
+accessible	method	net/minecraft/client/MouseHandler	onScroll	(JDD)V
+accessible	method	net/minecraft/client/MouseHandler	onMove	(JDD)V
+accessible	method	net/minecraft/client/KeyboardHandler	charTyped	(JLnet/minecraft/client/input/CharacterEvent;)V
+accessible	method	net/minecraft/client/KeyboardHandler	keyPress	(JILnet/minecraft/client/input/KeyEvent;)V
+accessible	class	net/minecraft/client/MouseHandler$LastClick
+accessible	field	net/minecraft/client/MouseHandler	lastClick	Lnet/minecraft/client/MouseHandler$LastClick;
+accessible	field	net/minecraft/server/MinecraftServer	nextTickTimeNanos	J
+accessible	field	com/mojang/blaze3d/platform/NativeImage	pixels	J
+accessible	field	net/minecraft/world/entity/Entity	random	Lnet/minecraft/util/RandomSource;
+accessible	field	net/minecraft/world/level/Level	randValue	I
+accessible	field	net/minecraft/server/MinecraftServer	tickCount	I
+accessible	field	net/minecraft/server/level/ServerLevel	serverLevelData	Lnet/minecraft/world/level/storage/ServerLevelData;
+accessible	field	net/minecraft/world/entity/Entity	ENTITY_COUNTER	Ljava/util/concurrent/atomic/AtomicInteger;
+accessible	field	net/minecraft/client/particle/ParticleEngine	random	Lnet/minecraft/util/RandomSource;
+accessible	field	net/minecraft/client/Minecraft	deltaTracker	Lnet/minecraft/client/DeltaTracker$Timer;
+accessible	field	net/minecraft/client/DeltaTracker$Timer	deltaTickResidual	F
+accessible	field	net/minecraft/client/DeltaTracker$Timer	lastMs	J
+accessible	class	net/minecraft/client/renderer/texture/SpriteContents$AnimatedTexture
+accessible	field	net/minecraft/client/renderer/texture/SpriteContents$AnimatedTexture	frames	Ljava/util/List;
+accessible	field	net/minecraft/client/renderer/LightTexture	blockLightRedFlicker	F
+accessible	field	net/minecraft/server/MinecraftServer	random	Lnet/minecraft/util/RandomSource;
+accessible	field	net/minecraft/client/multiplayer/ClientPacketListener	random	Lnet/minecraft/util/RandomSource;
+accessible	field	net/minecraft/client/particle/SpellParticle	RANDOM	Lnet/minecraft/util/RandomSource;
+accessible	field	net/minecraft/world/level/block/entity/EnchantingTableBlockEntity	RANDOM	Lnet/minecraft/util/RandomSource;
+accessible	field	net/minecraft/world/entity/ai/sensing/Sensor	RANDOM	Lnet/minecraft/util/RandomSource;
+accessible	field	net/minecraft/client/renderer/LightTexture	randomSource	Lnet/minecraft/util/RandomSource;
+accessible	field	net/minecraft/client/sounds/SoundManager	soundEngine	Lnet/minecraft/client/sounds/SoundEngine;
+accessible	field	net/minecraft/client/sounds/SoundEngine	loaded	Z
+accessible	field	net/minecraft/client/sounds/SoundEngine	instanceToChannel	Ljava/util/Map;
+accessible	field	net/minecraft/client/sounds/WeighedSoundEvents	list	Ljava/util/List;
+accessible	field	net/minecraft/world/level/Level	threadSafeRandom	Lnet/minecraft/util/RandomSource;

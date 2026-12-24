@@ -1,30 +1,33 @@
 package dev.mcdev;
 
+import java.io.IOException;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
 
+import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import net.fabricmc.loader.api.FabricLoader;
-import net.minecraft.SharedConstants;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.level.GameType;
 
 /** Sends each tool call to the code that runs it. */
 public final class Router {
-	private enum Target { SUMMARY, PLAYER, BLOCK, INVENTORY, ENTITY, EVENTS, TARGET, ENVIRONMENT, REGION, NEARBY, NBT, COMPONENTS, REGISTRY, TAG, RECIPE, RESOURCE, PERFORMANCE }
+	private enum Target { SUMMARY, PLAYER, BLOCK, INVENTORY, ENTITY, EVENTS, TARGET, ENVIRONMENT, REGION, NEARBY, NBT, COMPONENTS, REGISTRY, TAG, RECIPE, RESOURCE, SOUNDS, PERFORMANCE }
 
 	private enum Side { SERVER, CLIENT }
 
-	private enum WorldAction { COMMAND, TELEPORT, SETBLOCK, GIVE, SAVE, STOP }
+	private enum WorldAction { COMMAND, TELEPORT, SETBLOCK, GIVE, SEED, SAVE, STOP }
 
-	private enum WaitFor { READY, SCREEN, BLOCK, EVENT, PAUSE, STEP, RESUME, TICK_RATE }
+	private enum WaitFor { READY, SCREEN, BLOCK, EVENT, SOUND, PAUSE, STEP, RESUME, TICK_RATE, FRAMES }
 
-	private enum ReloadAction { ASSETS, DATA, TWEAK_LIST, TWEAK_SET, TWEAK_RESET }
+	private enum ReloadAction { ASSETS, DATA, JAVA, TWEAK_LIST, TWEAK_SET, TWEAK_RESET }
 
 	private static volatile ClientSide client;
 	/** The request currently changing something. Reads and waits do not take part. */
@@ -52,6 +55,18 @@ public final class Router {
 		return side;
 	}
 
+	static void seedClient(Call call, int seed) {
+		client().seed(call, seed);
+	}
+
+	static boolean clientPaused() {
+		return client != null && client.paused();
+	}
+
+	static GameType clientGameMode(Player player) {
+		return client == null ? null : client.gameMode(player);
+	}
+
 	static JsonElement handle(Call call, Reply reply) throws Exception {
 		if (stopping) throw new Failure("stopping", "the game is shutting down");
 		return switch (call.tool) {
@@ -65,6 +80,7 @@ public final class Router {
 			case "mc_wait" -> await(call);
 			case "mc_screenshot" -> client().screenshot(call, reply);
 			case "mc_reload" -> reload(call);
+			case "mc_trace" -> trace(call);
 			default -> throw Failure.badRequest("unknown tool " + call.tool);
 		};
 	}
@@ -93,6 +109,7 @@ public final class Router {
 			case INVENTORY -> args.only("pos", "dimension", "side");
 			case ENTITY -> args.only("uuid");
 			case EVENTS -> args.only("after", "limit");
+			case SOUNDS -> args.only("id", "after", "limit");
 			case TARGET, PERFORMANCE -> args.only();
 			case ENVIRONMENT -> args.only("pos", "dimension");
 			case REGION -> args.only("pos", "to", "dimension");
@@ -104,7 +121,7 @@ public final class Router {
 			case RECIPE, RESOURCE -> args.only("id");
 		}
 		if (onClient && args.has("dimension")) throw Failure.badRequest("the client only sees its current dimension");
-		if (target == Target.TARGET || target == Target.RESOURCE || target == Target.COMPONENTS || onClient) return client().state(call, name);
+		if (target == Target.TARGET || target == Target.RESOURCE || target == Target.SOUNDS || target == Target.COMPONENTS || onClient) return client().state(call, name);
 		return switch (target) {
 			case SUMMARY -> summary(call);
 			case EVENTS -> {
@@ -145,9 +162,10 @@ public final class Router {
 
 	private static JsonObject summary(Call call) {
 		JsonObject out = new JsonObject();
-		out.addProperty("minecraft", SharedConstants.getCurrentVersion().id());
+		out.addProperty("minecraft", Mc.version());
 		out.addProperty("run", Bridge.runDirectory().toString());
 		out.addProperty("kind", FabricLoader.getInstance().getEnvironmentType().name().toLowerCase(java.util.Locale.ROOT));
+		out.addProperty("java_reload", JavaReload.flexibleHere() ? "any change" : "method bodies");
 		out.addProperty("world_loaded", World.loaded());
 		if (World.loaded()) {
 			out.add("server", World.THREAD.run(call, () -> {
@@ -156,8 +174,8 @@ public final class Router {
 				world.addProperty("ready", World.ready());
 				world.addProperty("session", Bridge.EVENTS.session());
 				world.addProperty("tick", World.tick(server));
-				world.addProperty("frozen", server.tickRateManager().isFrozen());
-				world.addProperty("paused", server.isPaused());
+				world.addProperty("frozen", Mc.ticks(server).isFrozen());
+				world.addProperty("paused", Mc.paused(server));
 				ServerPlayer player = World.playerOrNull();
 				if (player != null) world.add("player", Reads.summary(player));
 				return world;
@@ -175,16 +193,18 @@ public final class Router {
 			case TELEPORT -> args.only("to", "yaw", "pitch", "dimension");
 			case SETBLOCK -> args.only("pos", "block", "dimension");
 			case GIVE -> args.only("item", "count");
+			case SEED -> args.only("seed");
 			case SAVE, STOP -> args.only();
 		}
 		if (action == WorldAction.STOP) return stop(call);
+		if (action == WorldAction.SEED) return exclusively(MUTATION, call, () -> Randomness.seed(call, args.integer("seed", 0, Integer.MAX_VALUE)));
 		return exclusively(MUTATION, call, () -> World.THREAD.run(call, () -> switch (action) {
 			case COMMAND -> Commands.run(args.string("command"));
 			case TELEPORT -> Commands.teleport(args);
 			case SETBLOCK -> Commands.setBlock(args);
 			case GIVE -> Commands.give(args);
 			case SAVE -> save();
-			case STOP -> throw new IllegalStateException();
+			case SEED, STOP -> throw new IllegalStateException();
 		}));
 	}
 
@@ -240,8 +260,10 @@ public final class Router {
 			case SCREEN -> args.only("screen");
 			case BLOCK -> args.only("pos", "block", "dimension");
 			case EVENT -> args.only("event", "after");
+			case SOUND -> args.only("sound", "after");
 			case STEP -> args.only("ticks");
 			case TICK_RATE -> args.only("rate", "ticks");
+			case FRAMES -> args.only("frames");
 		}
 		return switch (condition) {
 			case READY -> {
@@ -252,11 +274,25 @@ public final class Router {
 			case SCREEN -> client().awaitScreen(call);
 			case BLOCK -> Commands.awaitBlock(call);
 			case EVENT -> awaitEvent(call);
+			case SOUND -> awaitSound(call);
 			case PAUSE -> Clock.pause(call);
 			case STEP -> Clock.step(call);
 			case RESUME -> Clock.resume(call);
 			case TICK_RATE -> Clock.fastForward(call);
+			case FRAMES -> client().awaitFrames(call);
 		};
+	}
+
+	private enum TraceAction { START, STOP }
+
+	private static JsonElement trace(Call call) throws IOException {
+		TraceAction action = call.args.choice("action", TraceAction.class, null);
+		if (action == TraceAction.START) {
+			call.args.only();
+			return Trace.start(call);
+		}
+		call.args.only("limit");
+		return Trace.stop(call);
 	}
 
 	private static JsonObject awaitEvent(Call call) {
@@ -270,17 +306,38 @@ public final class Router {
 		});
 	}
 
+	/** Only what can be heard counts. The rest is in the message, because it is the likely reason. */
+	private static JsonObject awaitSound(Call call) {
+		client();
+		if (!World.loaded()) throw GameThread.notReady("server");
+		String id = call.args.has("sound") ? call.args.id("sound").toString() : null;
+		String after = call.args.string("after", Bridge.EVENTS.cursor());
+		String[] missing = {"nothing played " + (id == null ? "any sound" : id)};
+		return World.THREAD.await(call, () -> missing[0], () -> {
+			JsonObject found = Bridge.EVENTS.sounds(id, after, 256);
+			JsonArray heard = new JsonArray();
+			for (JsonElement sound : found.getAsJsonArray("events")) {
+				JsonElement problem = sound.getAsJsonObject().get("problem");
+				if (problem == null) heard.add(sound);
+				else missing[0] = sound.getAsJsonObject().get("id").getAsString() + " was asked for but cannot be heard: " + problem.getAsString();
+			}
+			found.add("events", heard);
+			return heard.isEmpty() ? null : found;
+		});
+	}
+
 	private static JsonElement reload(Call call) {
 		Args args = call.args;
 		ReloadAction action = args.choice("action", ReloadAction.class, null);
 		switch (action) {
 			case ASSETS, DATA, TWEAK_RESET -> args.only("id");
-			case TWEAK_LIST -> args.only();
+			case JAVA, TWEAK_LIST -> args.only();
 			case TWEAK_SET -> args.only("id", "value");
 		}
 		return exclusively(MUTATION, call, () -> switch (action) {
 			case ASSETS -> client().reloadAssets(call);
 			case DATA -> DataReload.reload(call);
+			case JAVA -> JavaReload.reload(call);
 			case TWEAK_LIST -> Tweaks.list(call);
 			case TWEAK_SET -> Tweaks.set(call);
 			case TWEAK_RESET -> Tweaks.reset(call);

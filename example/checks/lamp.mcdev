@@ -1,0 +1,10 @@
+# Places a lamp and looks at it.
+try command fill -3 65 -3 3 68 3 air
+teleport 0.5 65 0.5
+setblock 0 65 2 example:lamp
+look --at 0 65 2
+expect target.pos.2 == 2
+state block 0 65 2
+expect id == example:lamp
+state recipe example:lamp
+fails not_found state recipe example:none

@@ -77,29 +77,23 @@ final class Parts {
 		JsonObject out = new JsonObject();
 		out.addProperty("id", id);
 		for (String key : List.of("role", "text", "value", "max")) {
-			switch (spec.get(key)) {
-				case null -> { }
-				case Number number when Double.isFinite(number.doubleValue()) -> out.addProperty(key, number);
-				case Boolean flag -> out.addProperty(key, flag);
-				case String text when text.length() <= TEXT_LIMIT -> out.addProperty(key, text);
-				default -> throw new IllegalArgumentException(id + "." + key + " must be a finite number, true/false or text up to " + TEXT_LIMIT + " characters");
-			}
+			Object value = spec.get(key);
+			if (value == null) continue;
+			if (value instanceof Number number && Double.isFinite(number.doubleValue())) out.addProperty(key, number);
+			else if (value instanceof Boolean flag) out.addProperty(key, flag);
+			else if (value instanceof String text && text.length() <= TEXT_LIMIT) out.addProperty(key, text);
+			else throw new IllegalArgumentException(id + "." + key + " must be a finite number, true/false or text up to " + TEXT_LIMIT + " characters");
 		}
-		switch (spec.get("active")) {
-			case null -> { }
-			case Boolean active -> {
-				if (!active) out.addProperty("active", false);
+		Object active = spec.get("active");
+		if (active != null && !(active instanceof Boolean)) throw new IllegalArgumentException(id + ".active must be true or false");
+		if (Boolean.FALSE.equals(active)) out.addProperty("active", false);
+		if (spec.get("bounds") != null) {
+			if (!(spec.get("bounds") instanceof int[] box) || box.length != 4 || box[2] <= 0 || box[3] <= 0) {
+				throw new IllegalArgumentException(id + ".bounds must be an int[] of x, y, width and height");
 			}
-			default -> throw new IllegalArgumentException(id + ".active must be true or false");
-		}
-		switch (spec.get("bounds")) {
-			case null -> { }
-			case int[] box when box.length == 4 && box[2] > 0 && box[3] > 0 -> {
-				JsonArray bounds = new JsonArray();
-				for (int value : box) bounds.add(value);
-				out.add("bounds", bounds);
-			}
-			default -> throw new IllegalArgumentException(id + ".bounds must be an int[] of x, y, width and height");
+			JsonArray bounds = new JsonArray();
+			for (int value : box) bounds.add(value);
+			out.add("bounds", bounds);
 		}
 		return out;
 	}

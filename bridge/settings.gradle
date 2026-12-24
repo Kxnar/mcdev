@@ -4,9 +4,25 @@ pluginManagement {
 			name = 'Fabric'
 			url = 'https://maven.fabricmc.net/'
 		}
+		maven {
+			name = 'KikuGie'
+			url = 'https://maven.kikugie.dev/releases'
+		}
 		mavenCentral()
 		gradlePluginPortal()
 	}
 }
 
+plugins {
+	id 'dev.kikugie.stonecutter' version '0.10.1'
+}
+
 rootProject.name = 'mcdev-bridge'
+
+// One source tree. Lines that differ between versions carry //? comments, and each version builds its own JAR.
+stonecutter {
+	create(rootProject) {
+		versions '1.20.1', '1.21.1', '1.21.11', '26.2', '26.4.1'
+		vcsVersion = '26.4.1'
+	}
+}

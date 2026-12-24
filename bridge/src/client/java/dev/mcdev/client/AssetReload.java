@@ -34,7 +34,7 @@ final class AssetReload {
 		// A failed reload never completes its future, but it does take the loading overlay away.
 		ClientBridge.FRAME.await(call, () -> {
 			throw Substitutions.undo(started.edit, started.previous, "reloading " + id + " did not finish in time");
-		}, () -> Minecraft.getInstance().gui.overlay() == null ? Boolean.TRUE : null);
+		}, () -> ClientMc.overlay() == null ? Boolean.TRUE : null);
 		ClientBridge.TICK.run(call, () -> {
 			if (!started.done.isDone() || started.done.isCompletedExceptionally()) {
 				throw Substitutions.undo(started.edit, started.previous, "Minecraft rejected the reload, see the game log");

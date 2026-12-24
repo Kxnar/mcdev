@@ -3,35 +3,33 @@ package dev.mcdev.client;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.nio.channels.Channels;
-import java.util.concurrent.ArrayBlockingQueue;
-import java.util.concurrent.BlockingQueue;
-import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.ExecutionException;
-import java.util.concurrent.TimeUnit;
-import java.util.concurrent.TimeoutException;
-import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
-import com.mojang.blaze3d.pipeline.RenderTarget;
 import com.mojang.blaze3d.platform.NativeImage;
 import dev.mcdev.Args;
+import dev.mcdev.Bridge;
 import dev.mcdev.Call;
 import dev.mcdev.Failure;
+import dev.mcdev.GameThread;
+import dev.mcdev.Randomness;
 import dev.mcdev.Reply;
+import dev.mcdev.Timings;
+import dev.mcdev.World;
 import net.minecraft.client.Minecraft;
-import net.minecraft.client.Screenshot;
+import org.lwjgl.system.MemoryUtil;
 
 /** Completed frames, read back from the game's own framebuffer. */
-final class Frames {
+public final class Frames {
 	/** Frames captured but not yet sent. More than this are dropped so a slow reader cannot exhaust memory. */
 	private static final int BACKLOG = 32;
+	/** The same for recordings, whose frames are not compressed. */
+	private static final int RAW_BACKLOG = 8;
+	private static final int STEPPED_BACKLOG = 6;
 
-	private enum Action { SHOT, CAPTURE, ORBIT, POSE, CAMERA_RESET, HITBOXES, CHUNK_BORDERS, HIGHLIGHT, CLEAR_HIGHLIGHTS }
-
-	private record Frame(long number, long timeNanos, NativeImage image) {
-	}
+	private enum Action { SHOT, CAPTURE, ORBIT, POSE, CAMERA_RESET, HITBOXES, CHUNK_BORDERS, HIGHLIGHT, CLEAR_HIGHLIGHTS, RECORD, RECORD_STOP }
 
 	private static volatile long count;
 
@@ -41,6 +39,22 @@ final class Frames {
 	/** Called on the render thread when a frame has been drawn. */
 	static void completed() {
 		count++;
+		long now = System.nanoTime();
+		if (lastFrame != 0) INTERVALS.add(now - lastFrame);
+		lastFrame = now;
+		WORK.add(Minecraft.getInstance().getFrameTimeNs());
+		Grabber.completed();
+	}
+
+	/** Called on the render thread around everything the game draws. */
+	public static void drawing(boolean begins) {
+		if (begins) Randomness.drawing(true);
+		GpuTimer.mark(begins, GPU);
+	}
+
+	/** Called on the render thread when the world is drawn and the interface is not. */
+	public static void beforeInterface() {
+		if (Bridge.ACTIVE) Grabber.beforeInterface();
 	}
 
 	static long count() {
@@ -57,8 +71,10 @@ final class Frames {
 		Args args = call.args;
 		Action action = args.choice("action", Action.class, Action.SHOT);
 		switch (action) {
-			case SHOT -> args.only("crop");
-			case CAPTURE -> args.only("crop", "frames");
+			case SHOT -> args.only("crop", "stage");
+			case CAPTURE -> args.only("crop", "stage", "frames", "fixed", "fps", "seed");
+			case RECORD -> args.only("crop", "stage", "seconds", "fixed", "fps", "seed");
+			case RECORD_STOP -> args.only();
 			case ORBIT -> args.only("pos", "distance", "yaw", "pitch", "speed", "seconds");
 			case POSE -> args.only("at", "yaw", "pitch", "seconds");
 			case CAMERA_RESET, CLEAR_HIGHLIGHTS -> args.only();
@@ -68,6 +84,8 @@ final class Frames {
 		return switch (action) {
 			case SHOT -> shot(call, reply);
 			case CAPTURE -> capture(call, reply);
+			case RECORD -> record(call, reply);
+			case RECORD_STOP -> stopRecording();
 			case ORBIT -> View.orbit(call);
 			case POSE -> View.pose(call);
 			case CAMERA_RESET -> View.resetCamera(call);
@@ -90,130 +108,267 @@ final class Frames {
 		return out;
 	}
 
-	private static void requireInside(int[] crop, RenderTarget target) {
-		if (crop != null && (crop[0] + crop[2] > target.width || crop[1] + crop[3] > target.height)) {
-			throw Failure.badRequest("crop is outside the " + target.width + "x" + target.height + " framebuffer");
-		}
-	}
-
-	private static byte[] encode(NativeImage image, int[] crop) throws IOException {
+	private static byte[] encode(Grabber.Frame frame) throws IOException {
 		ByteArrayOutputStream out = new ByteArrayOutputStream();
-		try (NativeImage part = crop == null ? null : new NativeImage(crop[2], crop[3], false)) {
-			if (part != null) image.copyRect(part, crop[0], crop[1], 0, 0, crop[2], crop[3], false, false);
-			if (!(part == null ? image : part).writeToChannel(Channels.newChannel(out))) throw new Failure("unavailable", "the frame could not be encoded");
+		try (NativeImage image = new NativeImage(frame.width(), frame.height(), false)) {
+			MemoryUtil.memByteBuffer(image.pixels, frame.pixels().length).put(frame.pixels());
+			if (!image.writeToChannel(Channels.newChannel(out))) throw new Failure("unavailable", "the frame could not be encoded");
 		}
 		return out.toByteArray();
 	}
 
-	private static JsonObject about(Frame frame, int[] crop) {
+	private static JsonObject about(Grabber.Frame frame) {
 		JsonObject out = new JsonObject();
-		out.addProperty("frame", frame.number);
-		out.addProperty("width", crop == null ? frame.image.getWidth() : crop[2]);
-		out.addProperty("height", crop == null ? frame.image.getHeight() : crop[3]);
+		out.addProperty("frame", frame.number());
+		out.addProperty("width", frame.width());
+		out.addProperty("height", frame.height());
 		return out;
+	}
+
+	private static Grabber.Stage stage(Args args) {
+		return args.choice("stage", Grabber.Stage.class, Grabber.Stage.FINAL);
+	}
+
+	/** Waits for the next frame. */
+	private static Grabber.Frame take(Call call, Grabber grabber) {
+		try {
+			while (true) {
+				Grabber.Frame frame = grabber.poll(20);
+				if (frame != null) return frame;
+				if (call.remainingNanos() <= 0) throw new Failure("timeout", "no frame was drawn");
+			}
+		} catch (InterruptedException e) {
+			throw new Failure("cancelled", "the caller disconnected");
+		}
 	}
 
 	private static JsonElement shot(Call call, Reply reply) throws IOException {
 		int[] crop = crop(call.args);
+		Grabber.Stage stage = stage(call.args);
 		long before = ClientBridge.TICK.run(call, Frames::count);
-		// Whoever arrives second closes the image if the request gave up before the readback finished.
-		CompletableFuture<Frame> readback = new CompletableFuture<>();
-		ClientBridge.FRAME.await(call, () -> "no frame was drawn", () -> {
-			if (count <= before) return null;
-			RenderTarget target = Minecraft.getInstance().gameRenderer.mainRenderTarget();
-			requireInside(crop, target);
-			long number = count, time = System.nanoTime();
-			Screenshot.takeScreenshot(target, image -> {
-				if (!readback.complete(new Frame(number, time, image))) image.close();
-			});
-			return true;
-		});
-		Frame frame;
-		try {
-			frame = readback.get(Math.max(0, call.remainingNanos()), TimeUnit.NANOSECONDS);
-		} catch (TimeoutException | InterruptedException e) {
-			if (!readback.cancel(false)) readback.join().image.close();
-			throw e instanceof TimeoutException ? new Failure("timeout", "the frame was not read back in time") : new Failure("cancelled", "the caller disconnected");
-		} catch (ExecutionException e) {
-			throw new IllegalStateException(e);
-		}
-		try (NativeImage image = frame.image) {
-			JsonObject about = about(frame, crop);
-			reply.image(about, encode(image, crop));
+		boolean[] taken = {false};
+		try (Grabber grabber = Grabber.open(stage, crop, 1, before, time -> {
+			if (taken[0]) return -1;
+			taken[0] = true;
+			return 0;
+		})) {
+			Grabber.Frame frame = take(call, grabber);
+			JsonObject about = about(frame);
+			reply.image(about, encode(frame));
 			return about;
 		}
 	}
 
 	private static JsonElement capture(Call call, Reply reply) throws IOException {
-		int[] crop = crop(call.args);
 		int wanted = call.args.integer("frames", 1, 600, 60);
-		BlockingQueue<Frame> ready = new ArrayBlockingQueue<>(BACKLOG);
-		AtomicInteger backlog = new AtomicInteger();
-		AtomicInteger pending = new AtomicInteger();
-		boolean[] closed = {false};
-		int[] seen = {0};
-		JsonArray dropped = new JsonArray();
+		if (call.args.has("seed") && !call.args.flag("fixed", false)) throw Failure.badRequest("seed needs fixed, or run it on its own");
+		if (call.args.flag("fixed", false)) return stepped(call, reply, wanted, 0, false);
+		int[] crop = crop(call.args);
+		Grabber.Stage stage = stage(call.args);
 		long before = ClientBridge.TICK.run(call, Frames::count);
 		long started = System.nanoTime();
-
-		// Asked at every frame until enough have gone by. The request thread encodes and sends meanwhile.
-		CompletableFuture<Void> finished = new CompletableFuture<>();
-		Thread sampler = Thread.ofVirtual().start(() -> {
-			try {
-				ClientBridge.FRAME.await(call, () -> "only " + seen[0] + " of " + wanted + " frames were drawn", () -> {
-					if (count <= before) return null;
-					RenderTarget target = Minecraft.getInstance().gameRenderer.mainRenderTarget();
-					requireInside(crop, target);
-					long number = count, time = System.nanoTime();
-					if (backlog.incrementAndGet() > BACKLOG) {
-						backlog.decrementAndGet();
-						dropped.add(number);
-					} else {
-						pending.incrementAndGet();
-						Screenshot.takeScreenshot(target, image -> {
-							synchronized (closed) {
-								if (closed[0] || !ready.offer(new Frame(number, time, image))) image.close();
-							}
-							pending.decrementAndGet();
-						});
-					}
-					return ++seen[0] >= wanted ? Boolean.TRUE : null;
-				});
-				finished.complete(null);
-			} catch (Throwable t) {
-				finished.completeExceptionally(t);
-			}
-		});
+		long[] next = {0};
 		int sent = 0;
-		try {
-			while (true) {
-				Frame frame = ready.poll(20, TimeUnit.MILLISECONDS);
+		try (Grabber grabber = Grabber.open(stage, crop, BACKLOG, before, time -> next[0] < wanted ? next[0]++ : -1)) {
+			while (sent + grabber.dropped().size() < wanted) {
+				Grabber.Frame frame;
+				try {
+					frame = grabber.poll(20);
+				} catch (InterruptedException e) {
+					throw new Failure("cancelled", "the caller disconnected");
+				}
 				if (frame == null) {
-					if (finished.isCompletedExceptionally()) throw finished.exceptionNow() instanceof RuntimeException e ? e : new IllegalStateException(finished.exceptionNow());
-					if (finished.isDone() && pending.get() == 0 && ready.isEmpty()) break;
-					if (call.remainingNanos() <= 0) throw new Failure("timeout", "the frames were not read back in time");
+					if (call.remainingNanos() <= 0) throw new Failure("timeout", "only " + sent + " of " + wanted + " frames were drawn");
 					continue;
 				}
-				try (NativeImage image = frame.image) {
-					JsonObject about = about(frame, crop);
-					about.addProperty("time_ms", (frame.timeNanos - started) / 1e6);
-					reply.image(about, encode(image, crop));
+				JsonObject about = about(frame);
+				about.addProperty("time_ms", (frame.timeNanos() - started) / 1e6);
+				reply.image(about, encode(frame));
+				sent++;
+			}
+			JsonObject out = new JsonObject();
+			out.addProperty("frames", sent);
+			JsonArray dropped = new JsonArray();
+			grabber.dropped().forEach(dropped::add);
+			out.add("dropped", dropped);
+			return out;
+		}
+	}
+
+	// Recording.
+
+	/** Asks the running recording to end. Null when there is none. */
+	private static volatile AtomicBoolean recording;
+
+	private static JsonElement record(Call call, Reply reply) throws IOException {
+		if (call.args.has("seed") && !call.args.flag("fixed", false)) throw Failure.badRequest("seed needs fixed, or run it on its own");
+		AtomicBoolean stop = new AtomicBoolean();
+		synchronized (Frames.class) {
+			if (recording != null) throw new Failure("busy", "a recording is already running, stop it first");
+			recording = stop;
+		}
+		try {
+			double seconds = call.args.number("seconds", 0.05, 3600, 3600);
+			if (call.args.flag("fixed", false)) {
+				int fps = call.args.integer("fps", 1, 240, 60);
+				return stepped(call, reply, (int) Math.max(1, Math.round(seconds * fps)), fps, true);
+			}
+			return live(call, reply, seconds, stop);
+		} finally {
+			recording = null;
+		}
+	}
+
+	/** As the game runs. A frame carries its place in the video, so the encoder can hold one that has no successor yet. */
+	private static JsonObject live(Call call, Reply reply, double seconds, AtomicBoolean stop) throws IOException {
+		int fps = call.args.integer("fps", 1, 240, 60);
+		long total = Math.max(1, Math.round(seconds * fps));
+		long before = ClientBridge.TICK.run(call, Frames::count);
+		long[] start = {0}, last = {-1};
+		AtomicBoolean finished = new AtomicBoolean();
+		long sent = 0, ended = 0;
+		int[] size = null;
+		try (Grabber grabber = Grabber.open(stage(call.args), crop(call.args), RAW_BACKLOG, before, time -> {
+			if (finished.get()) return -1;
+			if (last[0] < 0) start[0] = time;
+			long index = (time - start[0]) * fps / 1_000_000_000L;
+			if (index <= last[0] || index >= total) return -1;
+			return last[0] = index;
+		})) {
+			while (true) {
+				Grabber.Frame frame;
+				try {
+					frame = grabber.poll(20);
+				} catch (InterruptedException e) {
+					throw new Failure("cancelled", "the caller disconnected");
+				}
+				if (frame != null) {
+					if (size == null) size = begin(reply, frame, fps);
+					if (frame.width() != size[0] || frame.height() != size[1]) throw new Failure("resized", "the window changed size, which ends a recording");
+					reply.raw(frame.index(), frame.pixels());
 					sent++;
 				}
-				backlog.decrementAndGet();
+				long now = System.nanoTime();
+				if (ended == 0 && start[0] != 0 && (stop.get() || now - start[0] >= seconds * 1e9)) {
+					ended = now;
+					finished.set(true);
+				}
+				// Frames taken before the end may still be on their way.
+				if (ended != 0 && grabber.drained() || call.remainingNanos() <= 0) break;
 			}
-		} catch (InterruptedException e) {
-			throw new Failure("cancelled", "the caller disconnected");
-		} finally {
-			sampler.interrupt();
-			synchronized (closed) {
-				closed[0] = true;
-				for (Frame frame; (frame = ready.poll()) != null;) frame.image.close();
+			if (ended == 0) ended = System.nanoTime();
+			JsonObject out = new JsonObject();
+			// The video lasts until the end even if the last frame was drawn earlier.
+			out.addProperty("frames", Math.min(total, Math.max(last[0] + 1, (ended - start[0]) * fps / 1_000_000_000L)));
+			out.addProperty("drawn", sent);
+			out.addProperty("dropped", grabber.dropped().size());
+			return out;
+		}
+	}
+
+	private static int[] begin(Reply reply, Grabber.Frame frame, int fps) throws IOException {
+		JsonObject about = new JsonObject();
+		about.addProperty("width", frame.width());
+		about.addProperty("height", frame.height());
+		about.addProperty("fps", fps);
+		reply.about(about);
+		return new int[] {frame.width(), frame.height()};
+	}
+
+	/** One frame for every step of the game's clock, however long each takes. */
+	private static JsonObject stepped(Call call, Reply reply, int wanted, int videoFps, boolean raw) throws IOException {
+		int fps = raw ? videoFps : call.args.integer("fps", 1, 240, 60);
+		AtomicBoolean stop = raw ? recording : new AtomicBoolean();
+		ClientBridge.TICK.run(call, ClientBridge::inWorld);
+		if (!World.loaded()) throw GameThread.notReady("server");
+		// The next frame wanted: any after this many. Then its place in the result.
+		long[] next = {Long.MAX_VALUE, -1};
+		long started = System.nanoTime();
+		int sent = 0;
+		int[] size = null;
+		// The render thread copies one frame after each step and none in between.
+		try (Stepper stepper = new Stepper(call); Grabber grabber = Grabber.open(stage(call.args), crop(call.args), STEPPED_BACKLOG, 0, time -> {
+			synchronized (next) {
+				if (count <= next[0]) return -1;
+				next[0] = Long.MAX_VALUE;
+				return next[1];
+			}
+		})) {
+			if (call.args.has("seed")) {
+				int seed = call.args.integer("seed", 0, Integer.MAX_VALUE);
+				stepper.align();
+				Randomness.seed(call, seed);
+				// Textures and light restart with a tick, and the first frame should show that.
+				stepper.step(50_000_000);
+			}
+			int copied = 0;
+			while (sent < copied || copied < wanted && !stop.get()) {
+				if (copied < wanted && !stop.get()) {
+					// The remainder is spread out, so a second is exactly a second.
+					long number = stepper.step((copied + 1) * 1_000_000_000L / fps - copied * 1_000_000_000L / fps);
+					synchronized (next) {
+						next[0] = number;
+						next[1] = copied;
+					}
+					grabber.awaitCopy(call);
+					copied++;
+					// The pixels take a few frames to arrive. The game goes on meanwhile, up to a point.
+					if (copied - sent < STEPPED_BACKLOG - 1 && grabber.empty()) continue;
+				}
+				Grabber.Frame frame = take(call, grabber);
+				if (raw) {
+					if (size == null) size = begin(reply, frame, fps);
+					if (frame.width() != size[0] || frame.height() != size[1]) throw new Failure("resized", "the window changed size, which ends a recording");
+					reply.raw(frame.index(), frame.pixels());
+				} else {
+					JsonObject about = about(frame);
+					about.addProperty("time_ms", World.round(frame.index() * 1000.0 / fps));
+					reply.image(about, encode(frame));
+				}
+				sent++;
 			}
 		}
 		JsonObject out = new JsonObject();
 		out.addProperty("frames", sent);
-		out.add("dropped", dropped);
+		out.addProperty("fixed_fps", fps);
+		out.addProperty("elapsed_ms", (System.nanoTime() - started) / 1_000_000);
+		if (!raw) out.add("dropped", new JsonArray());
 		return out;
+	}
+
+	private static JsonObject stopRecording() {
+		AtomicBoolean stop = recording;
+		if (stop == null) throw new Failure("not_recording", "no recording is running");
+		stop.set(true);
+		JsonObject out = new JsonObject();
+		out.addProperty("stopping", true);
+		return out;
+	}
+
+	// Timing.
+
+	private static final Timings INTERVALS = new Timings(1200), WORK = new Timings(1200), GPU = new Timings(1200);
+	private static long lastFrame;
+
+	/** Frame times, in milliseconds, of the newest frames. */
+	static JsonObject timing(long newest) {
+		JsonObject out = new JsonObject();
+		JsonObject between = INTERVALS.summary(newest, 17, 34, 100), work = WORK.summary(newest), gpu = GPU.summary(newest);
+		if (between != null) out.add("frame_ms", between);
+		if (work != null) out.add("cpu_ms", work);
+		if (gpu != null) out.add("gpu_ms", gpu);
+		return out;
+	}
+
+	static JsonObject await(Call call) {
+		int frames = call.args.integer("frames", 1, 100_000);
+		long first = ClientBridge.TICK.run(call, Frames::count) + 1;
+		ClientBridge.FRAME.await(call, () -> "only " + Math.max(0, count - first) + " of " + frames + " frames were drawn", () -> count >= first + frames ? Boolean.TRUE : null);
+		return ClientBridge.TICK.run(call, () -> {
+			JsonObject out = timing(Math.min(1200, frames));
+			out.addProperty("frames", frames);
+			out.addProperty("frame", count);
+			return out;
+		});
 	}
 }

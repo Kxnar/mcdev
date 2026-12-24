@@ -2,7 +2,7 @@ package dev.mcdev;
 
 import java.util.concurrent.TimeUnit;
 
-/** One request, running on its own virtual thread until it returns, times out or the caller goes away. */
+/** One request, running on its own thread until it returns, times out or the caller goes away. */
 public final class Call {
 	public final String tool;
 	public final Args args;

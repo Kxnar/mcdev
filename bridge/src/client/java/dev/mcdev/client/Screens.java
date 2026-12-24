@@ -23,15 +23,15 @@ import net.minecraft.client.gui.components.ObjectSelectionList;
 import net.minecraft.client.gui.components.Renderable;
 import net.minecraft.client.gui.components.events.ContainerEventHandler;
 import net.minecraft.client.gui.components.events.GuiEventListener;
-import net.minecraft.client.gui.components.inventory.SlotGroup;
-import net.minecraft.client.gui.components.inventory.SlotWidget;
 import net.minecraft.client.gui.navigation.ScreenRectangle;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.gui.screens.inventory.AbstractContainerScreen;
 import net.minecraft.client.gui.screens.inventory.tooltip.ClientTextTooltip;
 import net.minecraft.client.gui.screens.inventory.tooltip.ClientTooltipComponent;
 import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.network.chat.Component;
 import net.minecraft.world.inventory.AbstractContainerMenu;
+import net.minecraft.world.inventory.Slot;
 
 /** The open screen as data. The revision changes whenever its layout may have. Client thread only. */
 public final class Screens {
@@ -62,6 +62,16 @@ public final class Screens {
 		Bridge.EVENTS.add("screen", "client", minecraft.level == null ? -1 : minecraft.level.getGameTime(), detail);
 	}
 
+	/** Text the player sees that is not part of a screen. */
+	public static void message(String place, Component text) {
+		Minecraft minecraft = Minecraft.getInstance();
+		if (!Bridge.ACTIVE || !World.loaded() || text == null || !minecraft.isSameThread()) return;
+		JsonObject detail = new JsonObject();
+		detail.addProperty("place", place);
+		detail.addProperty("text", text.getString());
+		Bridge.EVENTS.add("chat", "client", minecraft.level == null ? -1 : minecraft.level.getGameTime(), detail);
+	}
+
 	public static void tooltip(List<ClientTooltipComponent> lines) {
 		List<String> text = new ArrayList<>();
 		for (ClientTooltipComponent line : lines) {
@@ -79,7 +89,15 @@ public final class Screens {
 		drawing.add(text);
 	}
 
+	/** Where the open container was last drawn. The recipe book slides it aside. */
+	private static long drawnAt;
+
 	static void endFrame() {
+		if (ClientMc.screen() instanceof AbstractContainerScreen<?> container) {
+			long at = (long) container.leftPos << 32 | container.topPos & 0xFFFFFFFFL;
+			if (at != drawnAt) revision++;
+			drawnAt = at;
+		}
 		drawn = drawing;
 		drawing = new ArrayList<>();
 	}
@@ -127,7 +145,7 @@ public final class Screens {
 		String wanted = call.args.string("screen");
 		String[] last = {"unknown"};
 		return ClientBridge.TICK.await(call, () -> wanted + " did not open, the current screen is " + last[0], () -> {
-			Screen screen = Minecraft.getInstance().gui.screen();
+			Screen screen = ClientMc.screen();
 			if (!matches(screen, wanted)) {
 				last[0] = describe(screen).toString();
 				return null;
@@ -141,7 +159,7 @@ public final class Screens {
 
 	/** Refuses to act on a screen the caller has not seen. */
 	static Screen require(long seen) {
-		Screen screen = Minecraft.getInstance().gui.screen();
+		Screen screen = ClientMc.screen();
 		if (screen == null) throw new Failure("no_screen", "no screen is open");
 		requireRevision(seen);
 		return screen;
@@ -151,7 +169,7 @@ public final class Screens {
 		if (seen == revision) return;
 		JsonObject detail = new JsonObject();
 		detail.addProperty("revision", revision);
-		detail.add("screen", describe(Minecraft.getInstance().gui.screen()));
+		detail.add("screen", describe(ClientMc.screen()));
 		throw new Failure("stale_revision", "the screen changed since revision " + seen + ", read tree again", detail);
 	}
 
@@ -162,34 +180,25 @@ public final class Screens {
 	private static void walk(List<? extends GuiEventListener> widgets, int depth, Visitor visitor) {
 		for (GuiEventListener widget : widgets) {
 			visitor.visit(widget, depth);
-			if (widget instanceof ContainerEventHandler container && !(widget instanceof SlotGroup)) walk(container.children(), depth + 1, visitor);
+			if (widget instanceof ContainerEventHandler container && !ClientMc.isSlotWidget(widget)) walk(container.children(), depth + 1, visitor);
 		}
 	}
 
 	/** Whether the screen offers a choice, with nothing drawn over it. */
 	static boolean hasButtons() {
 		Minecraft minecraft = Minecraft.getInstance();
-		Screen screen = minecraft.gui.screen();
-		if (screen == null || minecraft.gui.overlay() != null) return false;
+		Screen screen = ClientMc.screen();
+		if (screen == null || ClientMc.overlay() != null) return false;
 		boolean[] found = {false};
 		walk(screen.children(), 0, (widget, depth) -> found[0] |= widget instanceof AbstractButton button && button.isActive());
 		return found[0];
 	}
 
-	static List<SlotWidget> slots(Screen screen) {
-		List<SlotWidget> found = new ArrayList<>();
-		walk(screen.children(), 0, (widget, depth) -> {
-			if (widget instanceof SlotGroup group) found.addAll(group.children());
-			else if (widget instanceof SlotWidget slot) found.add(slot);
-		});
-		return found;
-	}
-
 	static double[] slotCentre(Screen screen, int id) {
-		for (SlotWidget slot : slots(screen)) {
+		for (ClientMc.SlotBox slot : ClientMc.slots(screen)) {
 			if (slot.slot().index != id) continue;
 			if (!slot.slot().isActive()) throw new Failure("inactive", "slot " + id + " is not active");
-			return new double[] {slot.getX() + slot.getWidth() / 2.0, slot.getY() + slot.getHeight() / 2.0};
+			return new double[] {slot.x() + slot.width() / 2.0, slot.y() + slot.height() / 2.0};
 		}
 		throw new Failure("not_found", "this screen has no slot " + id);
 	}
@@ -201,7 +210,7 @@ public final class Screens {
 		boolean[] present = {false};
 		walk(screen.children(), 0, (widget, depth) -> present[0] |= widget == wanted);
 		if (!present[0]) throw new Failure("stale_revision", "widget " + id + " is gone, read tree again");
-		if (wanted instanceof AbstractWidget widget && (!widget.isVisible() || !widget.isActive())) throw new Failure("inactive", "widget " + id + " is disabled or hidden");
+		if (wanted instanceof AbstractWidget widget && (!ClientMc.visible(widget) || !widget.isActive())) throw new Failure("inactive", "widget " + id + " is disabled or hidden");
 		ScreenRectangle box = wanted.getRectangle();
 		if (box.width() <= 0 || box.height() <= 0) throw new Failure("no_bounds", "widget " + id + " has no bounds, click its coordinates instead");
 		return new double[] {box.left() + box.width() / 2.0, box.top() + box.height() / 2.0};
@@ -219,7 +228,7 @@ public final class Screens {
 		out.addProperty("class", name.isEmpty() ? widget.getClass().getName() : name);
 		if (widget instanceof AbstractWidget known) {
 			out.addProperty("label", known.getMessage().getString());
-			if (!known.isVisible()) out.addProperty("visible", false);
+			if (!ClientMc.visible(known)) out.addProperty("visible", false);
 			if (!known.isActive()) out.addProperty("active", false);
 			if (known.isHovered()) out.addProperty("hovered", true);
 		} else if (widget instanceof ObjectSelectionList.Entry<?> entry) {
@@ -260,21 +269,21 @@ public final class Screens {
 
 	private static JsonObject tree() {
 		Minecraft minecraft = Minecraft.getInstance();
-		Screen screen = minecraft.gui.screen();
+		Screen screen = ClientMc.screen();
 		JsonObject out = new JsonObject();
 		out.addProperty("revision", revision);
 		out.add("screen", describe(screen));
 		out.addProperty("gui_scale", minecraft.getWindow().getGuiScale());
 		out.addProperty("width", minecraft.getWindow().getGuiScaledWidth());
 		out.addProperty("height", minecraft.getWindow().getGuiScaledHeight());
-		if (minecraft.gui.overlay() != null) out.addProperty("overlay", minecraft.gui.overlay().getClass().getName());
+		if (ClientMc.overlay() != null) out.addProperty("overlay", ClientMc.overlay().getClass().getName());
 		if (screen == null) {
 			// What mods draw on the HUD.
 			Parts.add(out, null);
 			return out;
 		}
 		out.addProperty("pauses_game", screen.isPauseScreen());
-		double[] pointer = Input.pointer();
+		double[] pointer = ClientMc.pointer();
 		JsonArray at = new JsonArray();
 		at.add(World.round(pointer[0]));
 		at.add(World.round(pointer[1]));
@@ -282,16 +291,16 @@ public final class Screens {
 
 		if (screen instanceof AbstractContainerScreen<?> container && minecraft.player != null) {
 			AbstractContainerMenu menu = container.getMenu();
-			var registries = minecraft.player.registryAccess();
+			var registries = minecraft.level.registryAccess();
 			out.add("carried", Reads.item(registries, menu.getCarried()));
-			SlotWidget hovered = container.getHoveredSlot();
-			out.add("hovered_slot", hovered == null ? JsonNull.INSTANCE : new com.google.gson.JsonPrimitive(hovered.slot().index));
+			Slot hovered = ClientMc.hoveredSlot(container);
+			out.add("hovered_slot", hovered == null ? JsonNull.INSTANCE : new com.google.gson.JsonPrimitive(hovered.index));
 			JsonArray slots = new JsonArray();
-			for (SlotWidget slot : slots(screen)) {
+			for (ClientMc.SlotBox slot : ClientMc.slots(screen)) {
 				JsonObject entry = new JsonObject();
 				entry.addProperty("id", slot.slot().index);
-				entry.addProperty("section", slot.slot().getSection().name().toLowerCase(java.util.Locale.ROOT));
-				entry.add("bounds", bounds(slot.getRectangle()));
+				entry.addProperty("section", ClientMc.section(slot.slot()));
+				entry.add("bounds", bounds(new ScreenRectangle(slot.x(), slot.y(), slot.width(), slot.height())));
 				if (!slot.slot().isActive()) entry.addProperty("active", false);
 				if (slot.slot().hasItem()) entry.add("item", Reads.item(registries, slot.slot().getItem()));
 				slots.add(entry);
@@ -305,7 +314,7 @@ public final class Screens {
 		JsonArray widgets = new JsonArray();
 		walk(screen.children(), 0, (widget, depth) -> {
 			seen.add(widget);
-			if (widget instanceof SlotGroup || widget instanceof SlotWidget) return;
+			if (ClientMc.isSlotWidget(widget)) return;
 			JsonObject entry = new JsonObject();
 			entry.addProperty("id", listed.size());
 			listed.add(widget);
@@ -315,7 +324,7 @@ public final class Screens {
 		});
 		out.add("widgets", widgets);
 		JsonArray labels = new JsonArray();
-		for (Renderable renderable : screen.renderables) {
+		for (Renderable renderable : ClientMc.renderables(screen)) {
 			if (!seen.contains(renderable) && renderable instanceof AbstractWidget label) labels.add(widget(label));
 		}
 		if (!labels.isEmpty()) out.add("labels", labels);

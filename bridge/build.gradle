@@ -1,10 +1,15 @@
-plugins {
-	id 'net.fabricmc.fabric-loom' version "${loom_version}"
-}
+def game = stonecutter.current.version
+// Mojang stopped obfuscating the game with 26.1, so nothing needs remapping from then on.
+def remapped = stonecutter.eval(game, '<26.1')
+def release = stonecutter.eval(game, '>=26.1') ? 25 : stonecutter.eval(game, '>=1.20.5') ? 21 : 17
+
+apply plugin: remapped ? 'net.fabricmc.fabric-loom-remap' : 'net.fabricmc.fabric-loom'
+
+base.archivesName = "mcdev-bridge-$game"
 
 loom {
 	splitEnvironmentSourceSets()
-	accessWidenerPath = file("src/main/resources/mcdev.accesswidener")
+	accessWidenerPath = rootProject.file("src/main/resources/access/${game}.accesswidener")
 
 	mods {
 		"mcdev" {
@@ -15,19 +20,52 @@ loom {
 }
 
 dependencies {
-	minecraft "com.mojang:minecraft:${project.minecraft_version}"
-	implementation "net.fabricmc:fabric-loader:${project.loader_version}"
+	minecraft "com.mojang:minecraft:$game"
+	if (remapped) {
+		mappings loom.officialMojangMappings()
+		modImplementation "net.fabricmc:fabric-loader:${project.loader_version}"
+		if (release == 17) modCompileOnly "net.fabricmc.fabric-api:fabric-resource-loader-v0:0.11.13+1252e76c77"
+	} else {
+		implementation "net.fabricmc:fabric-loader:${project.loader_version}"
+	}
 }
 
-processResources {
-	def version = project.version
-	inputs.property "version", version
-	filesMatching("fabric.mod.json") {
-		expand "version": version
+// Only the mixins that have a target in this version.
+def mixins = ['FallbackResourceManagerMixin', 'LivingEntityMixin', 'MinecraftServerMixin', 'MthMixin', 'RandomSourceMixin', 'RandomSupportMixin', 'ServerConnectionListenerMixin', 'ServerLevelMixin']
+if (stonecutter.eval(game, '<26.1')) mixins += ['EntityIdMixin']
+if (stonecutter.eval(game, '<1.20.5')) mixins += ['FrozenChunksMixin', 'FrozenLevelMixin', 'FrozenServerLevelMixin', 'FrozenServerMixin', 'ModPackMixin']
+def clientMixins = ['CameraMixin', 'ChatMixin', 'GameRendererMixin', 'HudMixin', 'InputConstantsMixin', 'IntegratedServerMixin', 'KeyboardHandlerMixin', 'MinecraftMixin', 'OpenScreenMixin', 'PingMixin', 'ScreenMixin', 'SoundEngineMixin', 'SpriteAnimationMixin', 'TooltipMixin', 'WindowMixin']
+if (stonecutter.eval(game, '<1.20.5')) clientMixins += ['FrozenClientLevelMixin', 'FrozenMinecraftMixin']
+if (stonecutter.eval(game, '<1.21.11')) clientMixins += ['DebugRendererMixin']
+if (stonecutter.eval(game, '<26.4')) clientMixins += ['GlfwMixin']
+if (stonecutter.eval(game, '>=1.20.5 <26.4')) clientMixins += ['SizeLimitMixin']
+if (stonecutter.eval(game, '>=26.4')) clientMixins += ['AbstractContainerScreenMixin', 'MouseHandlerMixin']
+
+['processResources', 'processClientResources'].each { name ->
+	tasks.named(name) {
+		def values = [version: project.version, minecraft: game, java: release, loader: remapped ? '0.16.0' : '0.20.1',
+				mixins: mixins.collect { '"' + it + '"' }.join(', '), clientMixins: clientMixins.collect { '"' + it + '"' }.join(', ')]
+		inputs.properties values
+		filesMatching(['fabric.mod.json', '*.mixins.json']) {
+			expand values
+		}
+		exclude { it.path.startsWith('access/') && it.name != "${game}.accesswidener" }
+		filesMatching('access/*') { it.path = 'mcdev.accesswidener' }
+		includeEmptyDirs = false
 	}
 }
 
 tasks.withType(JavaCompile).configureEach {
-	it.options.release = 25
-	it.options.compilerArgs << '-Xlint:deprecation'
+	it.options.release = release
+	it.options.encoding = 'UTF-8'
+	it.options.compilerArgs << '-Xmaxerrs' << '2000'
+}
+
+stonecutter {
+	replacements {
+		// Mojang's own rename. The source uses the new name.
+		string(stonecutter.eval(game, '<1.21.11')) {
+			replace('Identifier', 'ResourceLocation')
+		}
+	}
 }

@@ -1,10 +1,13 @@
 package dev.mcdev.client.mixin;
 
+import com.llamalad7.mixinextras.injector.ModifyReturnValue;
 import dev.mcdev.Bridge;
+import dev.mcdev.Randomness;
+import dev.mcdev.Trace;
 import dev.mcdev.client.ClientBridge;
 import dev.mcdev.client.Input;
 import net.minecraft.client.Minecraft;
-import net.minecraft.client.gui.screens.Screen;
+import net.minecraft.util.profiling.ProfilerFiller;
 import net.minecraft.world.phys.HitResult;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Shadow;
@@ -18,18 +21,37 @@ abstract class MinecraftMixin {
 	@Shadow
 	public HitResult hitResult;
 
+	@ModifyReturnValue(method = "constructProfiler", at = @At("RETURN"))
+	private ProfilerFiller mcdev$trace(ProfilerFiller original) {
+		return Trace.wrap("client", original);
+	}
+
 	@Inject(method = "tick", at = @At("RETURN"))
 	private void mcdev$endTick(CallbackInfo info) {
 		ClientBridge.endTick();
 	}
 
+	//? if >=26.1 {
+	/** Some of the interface moves on before the drawing itself starts. */
+	@Inject(method = "renderFrame", at = @At("HEAD"))
+	private void mcdev$beginFrame(CallbackInfo info) {
+		Randomness.drawing(true);
+	}
+
 	@Inject(method = "renderFrame", at = @At("RETURN"))
+	//?} else
+	/*@Inject(method = "runTick", at = @At("RETURN"))*/
 	private void mcdev$endFrame(CallbackInfo info) {
 		ClientBridge.endFrame();
 	}
 
+	//? if >=1.21.11 {
 	@Inject(method = "disconnect(Lnet/minecraft/client/gui/screens/Screen;ZZ)V", at = @At("HEAD"))
-	private void mcdev$leaving(Screen screen, boolean keepResourcePacks, boolean stopSound, CallbackInfo info) {
+	//?} else if >=1.20.5 {
+	/*@Inject(method = "disconnect(Lnet/minecraft/client/gui/screens/Screen;Z)V", at = @At("HEAD"))
+	*///?} else
+	/*@Inject(method = "clearLevel(Lnet/minecraft/client/gui/screens/Screen;)V", at = @At("HEAD"))*/
+	private void mcdev$leaving(CallbackInfo info) {
 		ClientBridge.leaving();
 	}
 
@@ -38,6 +60,13 @@ abstract class MinecraftMixin {
 	private void mcdev$active(CallbackInfoReturnable<Boolean> info) {
 		if (Bridge.ACTIVE) info.setReturnValue(true);
 	}
+
+	//? if >=26.1 && <26.4 {
+	/*@com.llamalad7.mixinextras.injector.v2.WrapWithCondition(method = "*", at = @At(value = "INVOKE", target = "Lorg/lwjgl/glfw/GLFW;glfwShowWindow(J)V", remap = false))
+	private boolean mcdev$show(long window) {
+		return !ClientBridge.HIDDEN;
+	}
+	*///?}
 
 	@Inject(method = "startUseItem", at = @At("HEAD"), cancellable = true)
 	private void mcdev$use(CallbackInfo info) {

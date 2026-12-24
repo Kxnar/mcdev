@@ -13,7 +13,6 @@ import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.Level;
-import net.minecraft.world.level.gamerules.GameRules;
 import net.minecraft.world.level.storage.LevelResource;
 
 /** The one test world this run owns, and the server thread that simulates it. */
@@ -46,6 +45,7 @@ public final class World {
 		Bridge.EVENTS.reset();
 		lastTick = -1;
 		tickTimeCount = 0;
+		TICKS.clear();
 		stopped = new CompletableFuture<>();
 		server = started;
 		owned = isOwned;
@@ -55,9 +55,7 @@ public final class World {
 		}
 		if (tick(started) == 0) {
 			// A fresh world holds still, so observations repeat. Any of these can be changed with /gamerule.
-			started.getGameRules().set(GameRules.SPAWN_MOBS, false, started);
-			started.getGameRules().set(GameRules.ADVANCE_TIME, false, started);
-			started.getGameRules().set(GameRules.ADVANCE_WEATHER, false, started);
+			Mc.holdStill(started);
 		}
 		if (started.isDedicatedServer()) {
 			for (int x = -TEST_AREA_RADIUS; x <= TEST_AREA_RADIUS; x++) {
@@ -88,11 +86,38 @@ public final class World {
 	public static void stopped(MinecraftServer done, boolean saved) {
 		if (done != server) return;
 		server = null;
+		//? if <1.20.5
+		/*Ticks.ACTIVE.reset();*/
 		stopped.complete(saved);
 	}
 
 	public static CompletableFuture<Boolean> whenStopped() {
 		return stopped;
+	}
+
+	/** How long the last ticks took to run. */
+	private static final Timings TICKS = new Timings(1200);
+	private static long tickStarted;
+	private static boolean working;
+
+	public static void beginWork() {
+		tickStarted = System.nanoTime();
+		working = true;
+	}
+
+	public static void endWork() {
+		TICKS.add(System.nanoTime() - tickStarted);
+		working = false;
+	}
+
+	/** Whether a tick is under way. The server also runs other work in the middle of one. */
+	static boolean working() {
+		return working;
+	}
+
+	/** The running server, whether or not it may be driven, or null. */
+	static MinecraftServer current() {
+		return server;
 	}
 
 	// Access from the server thread.
@@ -139,7 +164,7 @@ public final class World {
 	/** The local test player, or null on a server without one. */
 	public static ServerPlayer playerOrNull() {
 		var players = server().getPlayerList().getPlayers();
-		return players.isEmpty() ? null : players.getFirst();
+		return players.isEmpty() ? null : players.get(0);
 	}
 
 	public static ServerPlayer player() {
@@ -156,7 +181,7 @@ public final class World {
 			return level;
 		}
 		ServerPlayer player = playerOrNull();
-		return player == null ? server().overworld() : player.level();
+		return player == null ? server().overworld() : (ServerLevel) player.level();
 	}
 
 	/** Reads never generate or load a chunk. */
@@ -176,10 +201,12 @@ public final class World {
 		out.addProperty("window_ms", Math.round(seconds * 1000));
 		if (count > 1 && seconds > 0) out.addProperty("ticks_per_second", round((count - 1) / seconds));
 		out.addProperty("last_tick_ms_ago", count == 0 ? -1 : (System.nanoTime() - newest) / 1_000_000);
-		out.addProperty("target_ticks_per_second", current.tickRateManager().tickrate());
-		out.addProperty("average_tick_ms", round(current.getAverageTickTimeNanos() / 1e6));
-		out.addProperty("frozen", current.tickRateManager().isFrozen());
-		out.addProperty("paused", current.isPaused());
+		out.addProperty("target_ticks_per_second", Mc.ticks(current).tickrate());
+		out.addProperty("average_tick_ms", round(Mc.averageTickMs(current)));
+		JsonObject times = TICKS.summary(1200, 50);
+		if (times != null) out.add("tick_ms", times);
+		out.addProperty("frozen", Mc.ticks(current).isFrozen());
+		out.addProperty("paused", Mc.paused(current));
 		return out;
 	}
 

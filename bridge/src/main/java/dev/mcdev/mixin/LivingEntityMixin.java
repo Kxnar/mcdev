@@ -18,8 +18,13 @@ abstract class LivingEntityMixin {
 		WorldEvents.pickup((LivingEntity) (Object) this, taken, count);
 	}
 
+	//? if >=1.21.11 {
 	@Inject(method = "hurtServer", at = @At("RETURN"))
 	private void mcdev$damage(ServerLevel level, DamageSource source, float amount, CallbackInfoReturnable<Boolean> info) {
+	//?} else {
+	/*@Inject(method = "hurt", at = @At("RETURN"))
+	private void mcdev$damage(DamageSource source, float amount, CallbackInfoReturnable<Boolean> info) {
+	*///?}
 		if (info.getReturnValue()) WorldEvents.damage((LivingEntity) (Object) this, source, amount);
 	}
 }

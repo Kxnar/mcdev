@@ -11,18 +11,13 @@ import com.mojang.blaze3d.platform.Window;
 import dev.mcdev.Failure;
 import net.minecraft.client.KeyMapping;
 import net.minecraft.client.Minecraft;
-import net.minecraft.client.input.KeyEvent;
-import net.minecraft.client.input.MouseButtonInfo;
 import net.minecraft.world.phys.HitResult;
-import org.lwjgl.sdl.SDLKeyboard;
 
 /**
  * A keyboard and mouse that exist only inside the game. Events enter where Minecraft receives them
  * from the window, so screens and key bindings behave as they do for a person. Client thread only.
  */
 public final class Input {
-	private static final int SHIFT = 3, CONTROL = 192, ALT = 768;
-
 	private static final Set<InputConstants.Key> DOWN = new LinkedHashSet<>();
 	/** The in-game clipboard. The desktop's is never read or written. */
 	private static String clipboard = "";
@@ -47,7 +42,7 @@ public final class Input {
 
 	public static boolean isDown(int scancode) {
 		for (InputConstants.Key key : DOWN) {
-			if (key.getType() == InputConstants.Type.KEYBOARD && key.getValue() == scancode) return true;
+			if (ClientMc.isKeyboard(key) && key.getValue() == scancode) return true;
 		}
 		return false;
 	}
@@ -78,7 +73,7 @@ public final class Input {
 	// Events.
 
 	static InputConstants.Key named(String name) {
-		KeyMapping mapping = KeyMapping.get(name);
+		KeyMapping mapping = ClientMc.mapping(name);
 		if (mapping != null) return bound(mapping);
 		String key = switch (name) {
 			case "shift" -> "left.shift";
@@ -102,46 +97,45 @@ public final class Input {
 		return mapping.key;
 	}
 
+	private static boolean either(String key) {
+		return isDown(InputConstants.getKey("key.keyboard.left." + key).getValue()) || isDown(InputConstants.getKey("key.keyboard.right." + key).getValue());
+	}
+
 	private static int modifiers() {
-		int mask = 0;
-		if (isDown(InputConstants.getKey("key.keyboard.left.shift").getValue()) || isDown(InputConstants.getKey("key.keyboard.right.shift").getValue())) mask |= SHIFT;
-		if (isDown(InputConstants.getKey("key.keyboard.left.control").getValue()) || isDown(InputConstants.getKey("key.keyboard.right.control").getValue())) mask |= CONTROL;
-		if (isDown(InputConstants.getKey("key.keyboard.left.alt").getValue()) || isDown(InputConstants.getKey("key.keyboard.right.alt").getValue())) mask |= ALT;
-		return mask;
+		return ClientMc.modifiers(either("shift"), either("control"), either("alt"));
 	}
 
 	static void set(InputConstants.Key key, boolean down) {
 		if (down ? !DOWN.add(key) : !DOWN.remove(key)) return;
-		Minecraft minecraft = Minecraft.getInstance();
-		long window = minecraft.getWindow().handle();
-		if (key.getType() == InputConstants.Type.MOUSE) {
-			minecraft.mouseHandler.onButton(window, new MouseButtonInfo(key.getValue(), modifiers()), down ? 1 : 0);
-		} else {
-			int keycode = SDLKeyboard.SDL_GetKeyFromScancode(key.getValue(), (short) 0, false);
-			minecraft.keyboardHandler.keyPress(window, down ? 1 : 0, new KeyEvent(key.getValue(), keycode, modifiers(), false));
-		}
+		if (key.getType() == InputConstants.Type.MOUSE) ClientMc.mouseButton(key.getValue(), modifiers(), down);
+		else ClientMc.key(key.getValue(), modifiers(), down);
 	}
 
 	static InputConstants.Key button(int button) {
 		return InputConstants.Type.MOUSE.getOrCreate(button);
 	}
 
+	static <T> List<T> reversed(List<T> list) {
+		List<T> out = new ArrayList<>(list);
+		java.util.Collections.reverse(out);
+		return out;
+	}
+
 	/** Releases whatever a request or an earlier world left pressed. */
 	static void releaseAll() {
 		shot = null;
 		List<InputConstants.Key> keys = new ArrayList<>(DOWN);
-		for (InputConstants.Key key : keys.reversed()) set(key, false);
+		for (InputConstants.Key key : reversed(keys)) set(key, false);
 	}
 
 	static void type(String text) {
-		Minecraft minecraft = Minecraft.getInstance();
 		InputConstants.Key enter = InputConstants.getKey("key.keyboard.enter");
 		text.replace("\r\n", "\n").codePoints().forEach(point -> {
 			if (point == '\n') {
 				set(enter, true);
 				set(enter, false);
 			} else {
-				minecraft.keyboardHandler.textInput(minecraft.getWindow().handle(), Character.toString(point));
+				ClientMc.text(point);
 			}
 		});
 	}
@@ -153,21 +147,16 @@ public final class Input {
 		double toX = x * window.getScreenWidth() / window.getGuiScaledWidth(), toY = y * window.getScreenHeight() / window.getGuiScaledHeight();
 		// Vanilla swallows the first movement after a screen opens to hide the jump from recentring the cursor.
 		minecraft.mouseHandler.ignoreFirstMove = false;
-		minecraft.mouseHandler.onMove(window.handle(), toX, toY, 0, 0);
-	}
-
-	static double[] pointer() {
-		Minecraft minecraft = Minecraft.getInstance();
-		return new double[] {minecraft.mouseHandler.getScaledXPos(minecraft.getWindow()), minecraft.mouseHandler.getScaledYPos(minecraft.getWindow())};
+		ClientMc.movePointer(toX, toY);
 	}
 
 	static void scroll(double amount) {
 		Minecraft minecraft = Minecraft.getInstance();
-		minecraft.mouseHandler.onScroll(minecraft.getWindow().handle(), 0, amount);
+		minecraft.mouseHandler.onScroll(ClientMc.window(), 0, amount);
 	}
 
 	/** Two requests in quick succession are not a double click unless asked for. */
 	static void forgetLastClick() {
-		Minecraft.getInstance().mouseHandler.lastClick = null;
+		ClientMc.forgetLastClick();
 	}
 }

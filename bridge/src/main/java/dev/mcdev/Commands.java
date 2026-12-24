@@ -17,7 +17,6 @@ import net.minecraft.network.chat.Component;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
-import net.minecraft.server.permissions.LevelBasedPermissionSet;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.state.properties.Property;
 
@@ -57,14 +56,11 @@ final class Commands {
 		boolean[] reported = new boolean[1];
 		boolean[] succeeded = new boolean[1];
 		int[] value = new int[1];
-		CommandSourceStack source = (player == null ? server.createCommandSourceStack() : player.createCommandSourceStack())
-				.withSource(feedback)
-				.withPermission(LevelBasedPermissionSet.OWNER)
-				.withCallback((success, result) -> {
-					reported[0] = true;
-					succeeded[0] |= success;
-					value[0] = result;
-				});
+		CommandSourceStack source = Mc.owner((player == null ? server.createCommandSourceStack() : player.createCommandSourceStack()).withSource(feedback), (success, result) -> {
+			reported[0] = true;
+			succeeded[0] |= success;
+			value[0] = result;
+		});
 		server.getCommands().performPrefixedCommand(source, command);
 		JsonArray lines = new JsonArray();
 		feedback.lines.forEach(lines::add);
@@ -80,7 +76,7 @@ final class Commands {
 	}
 
 	private static String in(Args args, String command) {
-		return args.has("dimension") ? "execute in " + World.level(args).dimension().identifier() + " run " + command : command;
+		return args.has("dimension") ? "execute in " + Mc.id(World.level(args).dimension()) + " run " + command : command;
 	}
 
 	static JsonObject teleport(Args args) {
@@ -115,7 +111,7 @@ final class Commands {
 		String text = call.args.string("block");
 		BlockStateParser.BlockResult wanted = World.THREAD.run(call, () -> {
 			try {
-				return BlockStateParser.parseForBlock(World.server().registryAccess().lookupOrThrow(Registries.BLOCK), text, false);
+				return BlockStateParser.parseForBlock(World.server().overworld().holderLookup(Registries.BLOCK), text, false);
 			} catch (CommandSyntaxException e) {
 				throw Failure.badRequest(e.getMessage());
 			}

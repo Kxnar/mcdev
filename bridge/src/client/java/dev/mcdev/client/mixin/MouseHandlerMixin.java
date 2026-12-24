@@ -1,3 +1,4 @@
+//? if >=26.4 {
 package dev.mcdev.client.mixin;
 
 import dev.mcdev.Bridge;
@@ -15,3 +16,4 @@ abstract class MouseHandlerMixin {
 		if (Bridge.ACTIVE) info.cancel();
 	}
 }
+//?}

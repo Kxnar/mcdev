@@ -24,7 +24,7 @@ import com.google.gson.JsonParser;
 final class Link {
 	private static final int REQUEST_LIMIT = 256 * 1024;
 	private static final int CONNECTION_LIMIT = 32;
-	private static final byte JSON = 'J', PNG = 'P';
+	private static final byte JSON = 'J', PNG = 'P', RAW = 'R';
 
 	interface Handler {
 		JsonElement handle(Call call, Reply reply) throws Exception;
@@ -50,14 +50,14 @@ final class Link {
 		}
 		this.server = ServerSocketChannel.open(StandardProtocolFamily.UNIX);
 		this.server.bind(address);
-		Thread.ofPlatform().daemon().name("mcdev socket").start(this::accept);
+		GameThread.start("mcdev socket", this::accept);
 	}
 
 	private void accept() {
 		while (this.server.isOpen()) {
 			try {
 				SocketChannel channel = this.server.accept();
-				Thread.ofVirtual().name("mcdev request").start(() -> this.serve(channel));
+				GameThread.start("mcdev request", () -> this.serve(channel));
 			} catch (IOException e) {
 				if (this.server.isOpen()) Bridge.LOGGER.warn("Could not accept a connection", e);
 			}
@@ -97,12 +97,28 @@ final class Link {
 			Call call = parse(read(channel));
 			active[0] = call;
 			// A caller that hangs up no longer wants the action. Reading is the only way to notice.
-			Thread.ofVirtual().name("mcdev hang-up watch").start(() -> watch(channel, call));
+			GameThread.start("mcdev hang-up watch", () -> watch(channel, call));
 			try {
 				message = new JsonObject();
-				message.add("result", this.handler.handle(call, (about, png) -> {
-					send(channel, JSON, encode(about));
-					send(channel, PNG, png);
+				message.add("result", this.handler.handle(call, new Reply() {
+					@Override
+					public void image(JsonElement about, byte[] png) throws IOException {
+						this.about(about);
+						send(channel, PNG, png);
+					}
+
+					@Override
+					public void about(JsonElement about) throws IOException {
+						send(channel, JSON, encode(about));
+					}
+
+					@Override
+					public void raw(long index, byte[] pixels) throws IOException {
+						ByteBuffer head = ByteBuffer.allocate(13).putInt(8 + pixels.length).put(RAW).putLong(index).flip();
+						while (head.hasRemaining()) channel.write(head);
+						ByteBuffer body = ByteBuffer.wrap(pixels);
+						while (body.hasRemaining()) channel.write(body);
+					}
 				}));
 			} finally {
 				call.finish();

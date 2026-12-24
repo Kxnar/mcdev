@@ -124,7 +124,7 @@ public final class Substitutions {
 			throw new Failure("not_found", "no " + relative + " in the project's resource directories");
 		}
 		if (holders.size() > 1) throw restart(relative + " exists in several source directories");
-		Root root = holders.getFirst();
+		Root root = holders.get(0);
 		Path file = root.source.resolve(relative);
 		try {
 			if (!file.toRealPath().equals(file) || !Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) throw restart(relative + " is reached through a link");
@@ -142,7 +142,7 @@ public final class Substitutions {
 		Source source = readSource(type, id);
 		List<Resource> stack = manager.getResourceStack(id);
 		if (stack.stream().noneMatch(resource -> resource.sourcePackId().equals(source.mod))) throw restart("the " + source.mod + " pack does not supply " + id);
-		if (!merged && !stack.getLast().sourcePackId().equals(source.mod)) throw restart(stack.getLast().sourcePackId() + " overrides " + id);
+		if (!merged && !stack.get(stack.size() - 1).sourcePackId().equals(source.mod)) throw restart(stack.get(stack.size() - 1).sourcePackId() + " overrides " + id);
 		return new Edit(type, source.mod, id, source.file, source.bytes);
 	}
 
@@ -161,7 +161,9 @@ public final class Substitutions {
 
 	/** The reload finished: does the game now read exactly the requested bytes? */
 	public static boolean effective(Edit edit, ResourceManager manager, boolean merged) {
-		for (Resource resource : merged ? manager.getResourceStack(edit.id) : manager.getResource(edit.id).stream().toList()) {
+		// The stack names the mod even where the winner alone would name a group of mods.
+		List<Resource> stack = manager.getResourceStack(edit.id);
+		for (Resource resource : merged || stack.isEmpty() ? stack : stack.subList(stack.size() - 1, stack.size())) {
 			if (!resource.sourcePackId().equals(edit.pack)) continue;
 			try (InputStream in = resource.open()) {
 				return Arrays.equals(in.readAllBytes(), edit.bytes);

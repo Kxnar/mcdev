@@ -34,23 +34,27 @@ For MCP, configure the agent host to start `mcdev mcp` over stdio with the check
 - **One small Rust `mcdev` executable** with CLI and stdio MCP entry points. Both use one set of request types and talk directly to the mod. CLI invocations exit after their reply. MCP exits with its host. Neither owns a game process.
 - **One opt-in Gradle init script** distributed beside the mod. It configures existing Loom runs for that invocation. No permanent project edits, custom loader, launcher, always-on daemon, database or global installation.
 
-Start with Linux, Java 25 and one Java project on Minecraft 26.4.1. Try the [Fabric 26.4 toolchain](https://fabricmc.net/2026/12/08/264.html) with Loader 0.20.1, Loom 1.19.7 and Gradle 9.8.0 on a reference checkout. Prove that combination before claiming support. Never rewrite a consumer's versions. Use one code path for this target. Add another only when an actual project needs it.
+Start with Linux, Java 25 and one Java project on Minecraft 26.4.1. Try the [Fabric 26.4 toolchain](https://fabricmc.net/2026/12/08/264.html) with Loader 0.20.1, Loom 1.19.7 and Gradle 9.8.0 on a reference checkout. Prove that combination before claiming support. Never rewrite a consumer's versions.
 
-## Seven tools
+The bridge now also builds for 1.20.1, 1.21.1, 1.21.11 and 26.2, the versions Fabric mods target most. All come from one source tree through [Stonecutter](https://stonecutter.kikugie.dev). Differences between versions stay in `Mc`, `ClientMc`, `Ticks` and the mixins where possible. `dev.gradle` picks the JAR.
+
+## Tools
 
 The CLI prints JSON by default. `shot` writes a PNG to stdout and `events --follow` prints JSON lines. Errors go to stderr and exit nonzero. MCP returns the same values or PNG image content. Describe the verbs and arguments in `--help` and the matching MCP schemas. For example, `mc_act({"action":"interact","pos":[0,65,2]})` uses the same handler as the CLI above.
 
 | MCP tool | CLI examples | What Minecraft supplies |
 |---|---|---|
-| `mc_state` | `state`, `state player`, `state block 0 65 2`, `state inventory 0 65 2`, `state entity <uuid>`, `events` | Readiness, dimension, tick, player, inventory, world, registry, timings and events. Use authoritative server state by default. Offer client observations explicitly. |
+| `mc_state` | `state`, `state player`, `state block 0 65 2`, `state inventory 0 65 2`, `state entity <uuid>`, `state sounds`, `events` | Readiness, dimension, tick, player, inventory, world, registry, timings and events. Use authoritative server state by default. Offer client observations explicitly. |
 | `mc_tree` | `tree`, `tree tooltip` | Screen, menu type, labels, slot IDs, stacks, hover target, tooltip, bounds, GUI scale and revision. A mod can name what it draws itself through the optional `mcdev:tree` entrypoint, listed as `parts` that can be clicked by ID. Other custom pixels remain visible in the screenshot. |
 | `mc_act` | `look`, `move`, `use`, `attack`, `place`, `interact`, `key`, `click`, `type`, `hover`, `drag`, `scroll`, `dig` | In-game player and screen input. Movement and held keys have a finite duration. A slot click uses the menu’s normal click path. |
 | `mc_world` | `command "time set day"`, `teleport`, `setblock`, `give`, `save`, `stop` | Run Minecraft commands, including mod commands, and manage the test world. Use `mc_act` to exercise actual player interactions. |
-| `mc_wait` | `wait ready`, `wait screen <type-or-none>`, `wait block <x> <y> <z> <id>`, `wait event`, `pause`, `step 20`, `resume`, `tick rate` | A game-side condition or a controlled number of server simulation ticks. For custom screens also accept an exact title or class from `tree`. All waits have deadlines. |
+| `mc_wait` | `wait ready`, `wait screen <type-or-none>`, `wait block <x> <y> <z> <id>`, `wait event`, `wait sound <id>`, `pause`, `step 20`, `resume`, `tick rate` | A game-side condition or a controlled number of server simulation ticks. For custom screens also accept an exact title or class from `tree`. All waits have deadlines. |
 | `mc_screenshot` | `shot`, `shot --crop 0 0 320 180` | The next completed game frame, optionally cropped in framebuffer pixels. The agent can compare or save it itself. |
-| `mc_reload` | `reload assets <id>`, `reload data <id>` | Reload supported client resources or server data in the live game and report when the new content is in use. |
+| `mc_record` | `record out.mp4 --seconds 5`, `record start`, `record stop` | Raw frames, encoded by ffmpeg in a process of its own. `--fixed` steps the game's clock between frames, and `--seed` makes its random numbers repeat. |
+| `mc_trace` | `trace start`, `trace stop` | The game's own profiler sections as a trace file and a short summary. |
+| `mc_reload` | `reload assets <id>`, `reload data <id>`, `reload java` | Reload supported client resources, server data or Java classes in the live game and report when the new content is in use. |
 
-Use the server’s Minecraft command dispatcher in the owned test world. Return status and command feedback. Enable commands only in the private test save. Use the local test player as the source, or the dedicated test server console for playerless commands. Keep common setup verbs as shortcuts. Place a loaded structure with `mcdev command "place template example:factory 0 65 0"`. Leave file conversion to existing tools. Expose no shell, JVM expression evaluator or filesystem API. Read logs through Gradle or the run directory.
+Use the server’s Minecraft command dispatcher in the owned test world. Return status and command feedback. Enable commands only in the private test save. Use the local test player as the source, or the dedicated test server console for playerless commands. Keep common setup verbs as shortcuts. Place a loaded structure with `mcdev command "place template example:factory 0 65 0"`. Leave file conversion to existing tools. Expose no shell, JVM expression evaluator or filesystem API. `logs` reads the run directory without asking the game.
 
 ## Implementation
 
@@ -80,7 +84,7 @@ Send one length-prefixed JSON request per local connection. Reply with JSON or a
 - **Surroundings.** `state environment [x y z]` reports biome, block and sky light, sky exposure, weather, redstone power and chunk status. `state region 0 64 0 10 74 10` reads an inclusive box of block states and block entity locations in one tick. Start with a 4,096-block limit. Mark unloaded portions without generating them. `state nearby 8` lists loaded entities within eight blocks of the player.
 - **Stored data.** `state nbt 0 65 2` and `state nbt entity <uuid>` return serializable block entity or entity data as SNBT. `state components hand` and `state components slot 3 --revision 7` read effective item components. Indicate the side and unavailable fields. Keep these reads independent of custom mod adapters.
 - **Loaded content.** `state registry item --namespace example`, `state tag minecraft:item example:ores` and `state recipe example:lamp` query live IDs, tag members and effective recipes. `state resource example:textures/block/lamp.png` identifies the winning client pack. These answer what Minecraft actually loaded when multiple mods supply the same data.
-- **Game timings.** `state performance` reads available client FPS, frame time, actual server ticks per second and average milliseconds processing a tick. Include the measurement window and pause state. Reuse game counters where possible. No persistent profiling.
+- **Game timings.** `state performance` reads available client FPS, frame time, actual server ticks per second and average milliseconds processing a tick. Include the measurement window and pause state. Reuse game counters where possible. Frame, CPU, GPU and tick times go into rings of the last 1,200, which cost a few timestamps a frame. Profiler sections are only recorded during a trace.
 
 ### Catch short-lived changes
 
@@ -89,6 +93,7 @@ A screen can open and close between two screenshots. Keep a small in-memory ring
 - `mcdev events` maps to `mc_state` with target `events`. Return recent entries and a cursor. Include a world-session identifier in the cursor so restarts invalidate old positions.
 - `mcdev wait event pickup --after <cursor> --timeout 5s` maps to `mc_wait`. Check retained entries before waiting for the next match. Report dropped entries or stale cursors explicitly.
 - `mcdev events --follow` repeats bounded reads and prints one JSON object per line until interrupted. Keep the same local connection protocol. No separate event service.
+- `mcdev state sounds` and `mcdev wait sound <id>` report what the client plays, like subtitles, also without a sound device. Go by the sound's ID, since the game picks one of its files at random, and name the picked file. Say why a sound cannot be heard. Keep sounds out of `events` and of waits for any event.
 
 ### Mouse and movement
 
@@ -102,6 +107,10 @@ For long-running machines, `mcdev tick rate 200 --for 400` requests 400 server s
 
 For display-free work, support `./gradlew -I "$MCDEV_HOME/dev.gradle" runServer` in a separate named run. Set `server-ip=127.0.0.1` and `server-port=0` before first boot, check the effective bind and abort on exposure. Require the user's own server terms decision. Set `pause-when-empty-seconds=0` in the test server directory and verify ticking without a player. Use the overworld by default and keep only the small test area loaded. Expose server observations, world operations without a player, time controls, data reload and shutdown. Report `client_required` for UI, input and images, and `player_required` for operations needing a missing player. No simulated player or fake rendering.
 
+A client without a display (`MCDEV_HEADLESS=1`, Linux) draws for real: GLFW's null platform with EGL, or SDL's offscreen driver on 26.4. Versions with an older GLFW get 3.4.1 from Maven for the run.
+
+**Seeds.** The server and the client thread each draw from a sequence of their own that starts at the seed, wherever Minecraft makes or uses a random source. Entity and animation clocks are lined up too, since mobs act on them. UUIDs stay unique.
+
 ### Changing a mod while it runs
 
 **Resources.** Accept a namespaced file ID, for example `mcdev reload assets example:textures/block/lamp.png` or `mcdev reload data example:recipe/lamp.json`. Start with an existing plain texture and recipe.
@@ -110,16 +119,16 @@ For display-free work, support `./gradlew -I "$MCDEV_HOME/dev.gradle" runServer`
 2. Substitute only the requested bytes in the target mod’s existing resource provider at its original priority. Keep prior successful substitutions in memory until restart. Never mount a whole mutable source tree. Check that the intended resource wins. Trigger Minecraft’s normal refresh, await application and return the effective source. For textures wait for a new frame. For recipes check the effective ingredients and result against the requested JSON.
 3. If precedence or application is uncertain, a file was deleted or the change requires startup, return `restart_required` with the reason. After a failed apply require a clean restart before more edits. The comparison against a fresh start below is a development check, never part of each reload.
 
-**Java.** Use `mcdev stop` and repeat the original Gradle command to rebuild and reopen the test save. Use a fresh run for an incompatible save. The agent decides which actions to repeat. Keep live Java redefinition a separate experiment.
+**Java.** `reload java` compiles stale sources inside the game with the options Gradle uses, and replaces their classes through the instrumentation of Sponge's mixin agent, which `dev.gradle` adds. The virtual machine accepts or refuses all ordinary classes together. If a mixin fails after that, the earlier classes go back. Class files are written only once the game has the new code. JetBrains' Java, fetched by `get-jbr.sh`, also takes changes of shape. New static fields are then initialised by a part of the static initialiser that is split off, lambdas keep the names they had, and a new mixin is added to its configuration and tried on its target before anything is replaced. That Java also has three traps that the bridge and `dev.gradle` avoid: it offers subclasses to Mixin a second time, it empties fields all over the game when an interface is removed, and its Java 25 can stop in the compiler unless type profiles are off. For anything the game's Java refuses use `mcdev stop` and repeat the original Gradle command to rebuild and reopen the test save. Use a fresh run for an incompatible save. The agent decides which actions to repeat.
 
 ## Optional controls
 
-These extend the same seven tools independently. Keep them out of the basic loop.
+These extend the same tools independently. Keep them out of the basic loop.
 
 - **Camera and overlays** (`mc_screenshot`). `camera orbit 0 65 2` moves the view around a block without moving the player. Support a fixed pose and `camera reset`. Reuse client debug rendering for `hitboxes on`, `chunk-borders on` and temporary block or entity highlights. Restore the view and flags on reset, timeout or world exit.
-- **Frame sequences** (`mc_screenshot`). `capture --frames 60` requests consecutive rendered frames. The local driver writes numbered PNGs to a fresh directory under the run cache and returns its path, timestamps, frame numbers and any drops. Bound the frame count and pending readbacks. Keep encoding off the render thread. Leave video assembly to FFmpeg.
+- **Frame sequences** (`mc_screenshot`). `capture --frames 60` requests consecutive rendered frames. The local driver writes numbered PNGs to a fresh directory under the run cache and returns its path, timestamps, frame numbers and any drops. Bound the frame count and pending readbacks. Keep encoding off the render thread. `record` leaves encoding to FFmpeg.
 - **Live values** (`mc_reload`). `tweak list`, `tweak example:crusher.speed 40` and `tweak reset` operate only on settings exposed by a mod’s optional development integration. Each declares a type, range, owning thread, getter and setter. Validate changes, read them back and restore originals on reset or world exit. No arbitrary field access, source edits or player dependency.
-- **Short walks** (`mc_act`). `goto 10 65 4` and `follow <uuid>` steer with normal player input over clear terrain. Stop on arrival, obstruction, lost target, cancellation or timeout and report the final position. Leave route planning to the caller.
+- **Short walks** (`mc_act`). `goto 10 65 4` and `follow <uuid>` steer with normal player input. `goto` plans with A* over what the client has loaded and plans again when it gets stuck. `follow` walks straight. Stop on arrival, obstruction, lost target, cancellation or timeout and report the final position.
 
 ## Build in this order
 
@@ -130,7 +139,7 @@ These extend the same seven tools independently. Keep them out of the basic loop
 | 3. Iterate | Registry, tag and resource reads, live asset and data reload, Java restart | Inspect a registered item, change its texture and recipe live, then confirm the winning resource and crafted result against a fresh start. Change a registration and confirm a restart loads it. |
 | 4. Control time | Pause, step, resume, fast-forward, game timings and the dedicated server path | Step a working block, interrupt a fast-forward and check rate restoration. Read server timings without a display. Client-only calls fail clearly. |
 | 5. Add optional controls individually | Camera, overlays, frame capture, exposed settings and short walks | Orbit a block while capturing frames, verify the player stayed put, reset a changed value and stop a walk at an obstacle. |
-| 6. Try Java reload separately | Try an optional [JVM agent](https://docs.oracle.com/en/java/javase/25/docs/api/java.instrument/java/lang/instrument/Instrumentation.html) for one already loaded, untransformed server helper method with unchanged class structure and isolated compiler output. | At a tick boundary, prove the new behavior in the same JVM and again after restart. If uncertain, restart. Keep it outside the base install. |
+| 6. Reload Java | Replace method bodies through the [JVM's instrumentation](https://docs.oracle.com/en/java/javase/25/docs/api/java.instrument/java/lang/instrument/Instrumentation.html), mixins included | At a tick boundary, prove the new behavior in the same JVM and again after restart. Refuse structural changes and compile errors without changing anything. |
 
 Use a small example mod and ordinary shell commands. On this workstation launch the client on a disposable display. Pass the same absolute, private, disk-backed `MCDEV_DIR` to both shells and the MCP host because `agent-gui` replaces the home and runtime directories.
 
@@ -144,4 +153,4 @@ agent-gui env MCDEV_DIR="$MCDEV_DIR" MCDEV_HOME="$MCDEV_HOME" \
 
 ## Scope boundary
 
-The agent edits files, finds source, runs Gradle, reads logs, decides what to test and interprets results. It can compose the calls above in its own scripts. There is no project index, test framework, baseline workflow, debugger, productivity measurement, context management, or release certification service to build. Keep new ideas out until a concrete interaction with the running game requires them.
+The agent edits files, finds source, runs Gradle, reads logs, decides what to test and interprets results. It can compose the calls above in its own scripts, or in `mcdev test` files. There is no project index, debugger, productivity measurement, context management, or release certification service to build. Keep new ideas out until a concrete interaction with the running game requires them.

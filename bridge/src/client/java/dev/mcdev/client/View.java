@@ -1,7 +1,9 @@
 package dev.mcdev.client;
 
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.Iterator;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.function.Supplier;
@@ -10,36 +12,34 @@ import com.google.gson.JsonObject;
 import dev.mcdev.Args;
 import dev.mcdev.Call;
 import dev.mcdev.Failure;
+import dev.mcdev.GameClock;
 import dev.mcdev.Reads;
 import net.minecraft.client.Camera;
 import net.minecraft.client.CameraType;
 import net.minecraft.client.Minecraft;
-import net.minecraft.client.gui.components.debug.DebugScreenEntries;
-import net.minecraft.client.gui.components.debug.DebugScreenEntry;
-import net.minecraft.client.gui.components.debug.DebugScreenEntryStatus;
 import net.minecraft.core.BlockPos;
-import net.minecraft.gizmos.GizmoStyle;
-import net.minecraft.gizmos.Gizmos;
-import net.minecraft.resources.ResourceKey;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
+//? if >=1.21.11 {
+import net.minecraft.gizmos.GizmoStyle;
+import net.minecraft.gizmos.Gizmos;
+//?}
 
 /** A debug camera and overlays that end by themselves. The player never moves. Client thread only. */
 public final class View {
-	private static final int HIGHLIGHT_COLOUR = 0xFFFFD400;
-
 	private interface Pose {
 		void apply(Camera camera);
 	}
 
-	private record Overlay(DebugScreenEntryStatus before, long until) {
+	private record Overlay(Object before, long until) {
 	}
 
 	private static Pose pose;
 	private static long poseUntil;
 	private static CameraType cameraBefore;
-	private static final Map<ResourceKey<DebugScreenEntry>, Overlay> OVERLAYS = new HashMap<>();
+	/** By whether it is the hitboxes, or else the chunk borders. */
+	private static final Map<Boolean, Overlay> OVERLAYS = new HashMap<>();
 	/** Block positions and entity UUIDs, with when each ends. */
 	private static final Map<Object, Long> HIGHLIGHTS = new HashMap<>();
 
@@ -51,25 +51,49 @@ public final class View {
 	/** Called each frame after the camera has followed the player. */
 	public static void apply(Camera camera) {
 		if (pose != null) pose.apply(camera);
+		//? if >=1.21.11 {
+		GizmoStyle style = GizmoStyle.stroke(0xFFFFD400, 4);
+		for (AABB box : highlighted()) Gizmos.cuboid(box, style).setAlwaysOnTop();
+		//?}
+	}
+
+	//? if <1.21.11 {
+	/*// Called where the game draws its own debug lines.
+	public static void lines(com.mojang.blaze3d.vertex.PoseStack pose, net.minecraft.client.renderer.MultiBufferSource.BufferSource buffers, double x, double y, double z) {
+		List<AABB> boxes = highlighted();
+		if (boxes.isEmpty()) return;
+		buffers.endLastBatch();
+		var lines = net.minecraft.client.renderer.RenderType.lines();
+		for (AABB box : boxes) net.minecraft.client.renderer.LevelRenderer.renderLineBox(pose, buffers.getBuffer(lines), box.move(-x, -y, -z), 1, 0.83F, 0, 1);
+		// At the front of the depth range nothing can cover them.
+		org.lwjgl.opengl.GL11.glDepthRange(0, 0);
+		buffers.endBatch(lines);
+		org.lwjgl.opengl.GL11.glDepthRange(0, 1);
+	}
+	*///?}
+
+	private static List<AABB> highlighted() {
 		Minecraft minecraft = Minecraft.getInstance();
-		if (HIGHLIGHTS.isEmpty() || minecraft.level == null) return;
-		GizmoStyle style = GizmoStyle.stroke(HIGHLIGHT_COLOUR, 4);
+		if (HIGHLIGHTS.isEmpty() || minecraft.level == null) return List.of();
+		List<AABB> boxes = new ArrayList<>();
 		for (Object target : HIGHLIGHTS.keySet()) {
-			AABB box = null;
-			if (target instanceof BlockPos pos) box = new AABB(pos).inflate(0.01);
-			else if (minecraft.level.getEntity((UUID) target) instanceof Entity entity) box = entity.getBoundingBox().inflate(0.05);
-			if (box != null) Gizmos.cuboid(box, style).setAlwaysOnTop();
+			if (target instanceof BlockPos pos) boxes.add(new AABB(pos).inflate(0.01));
+			else {
+				Entity entity = Aim.look(minecraft, (UUID) target);
+				if (entity != null) boxes.add(entity.getBoundingBox().inflate(0.05));
+			}
 		}
+		return boxes;
 	}
 
 	static void tick() {
-		long now = System.nanoTime();
+		long now = GameClock.nanos();
 		if (pose != null && now - poseUntil >= 0) endPose();
 		HIGHLIGHTS.values().removeIf(until -> now - until >= 0);
-		for (Iterator<Map.Entry<ResourceKey<DebugScreenEntry>, Overlay>> all = OVERLAYS.entrySet().iterator(); all.hasNext();) {
-			Map.Entry<ResourceKey<DebugScreenEntry>, Overlay> entry = all.next();
+		for (Iterator<Map.Entry<Boolean, Overlay>> all = OVERLAYS.entrySet().iterator(); all.hasNext();) {
+			Map.Entry<Boolean, Overlay> entry = all.next();
 			if (now - entry.getValue().until < 0) continue;
-			Minecraft.getInstance().debugEntries.setStatus(entry.getKey(), entry.getValue().before);
+			ClientMc.debugOverlay(entry.getKey(), entry.getValue().before);
 			all.remove();
 		}
 	}
@@ -77,7 +101,7 @@ public final class View {
 	static void reset() {
 		endPose();
 		HIGHLIGHTS.clear();
-		OVERLAYS.forEach((entry, overlay) -> Minecraft.getInstance().debugEntries.setStatus(entry, overlay.before));
+		OVERLAYS.forEach((entry, overlay) -> ClientMc.debugOverlay(entry, overlay.before));
 		OVERLAYS.clear();
 	}
 
@@ -90,7 +114,7 @@ public final class View {
 	// Requests.
 
 	private static long until(Args args) {
-		return System.nanoTime() + (long) (args.number("seconds", 0.05, 3600, 60) * 1e9);
+		return GameClock.nanos() + (long) (args.number("seconds", 0.05, 3600, 60) * 1e9);
 	}
 
 	private static JsonObject started(Call call, Supplier<JsonObject> body) {
@@ -136,11 +160,11 @@ public final class View {
 		double distance = args.number("distance", 0.5, 128, 5), speed = args.number("speed", -720, 720, 30);
 		double yaw = args.number("yaw", -360, 360, 0);
 		float pitch = (float) args.number("pitch", -90, 90, 25);
-		long begun = System.nanoTime(), until = until(args);
+		long begun = GameClock.nanos(), until = until(args);
 		return started(call, () -> {
 			begin(camera -> {
-				camera.setRotation((float) (yaw + speed * (System.nanoTime() - begun) / 1e9) % 360, pitch);
-				camera.setPosition(centre.subtract(new Vec3(camera.forwardVector()).scale(distance)));
+				camera.setRotation((float) (yaw + speed * (GameClock.nanos() - begun) / 1e9) % 360, pitch);
+				camera.setPosition(centre.subtract(ClientMc.forward(camera).scale(distance)));
 			}, until);
 			JsonObject out = new JsonObject();
 			out.addProperty("camera", "orbit");
@@ -161,17 +185,14 @@ public final class View {
 	static JsonObject overlay(Call call, boolean hitboxes) {
 		boolean on = call.args.flag("on", true);
 		long until = until(call.args);
-		ResourceKey<DebugScreenEntry> entry = hitboxes ? DebugScreenEntries.ENTITY_HITBOXES : DebugScreenEntries.CHUNK_BORDERS;
 		return started(call, () -> {
-			var entries = Minecraft.getInstance().debugEntries;
 			if (on) {
-				Overlay old = OVERLAYS.get(entry);
-				OVERLAYS.put(entry, new Overlay(old == null ? entries.getStatus(entry) : old.before, until));
-				entries.setStatus(entry, DebugScreenEntryStatus.ALWAYS_ON);
+				Overlay old = OVERLAYS.get(hitboxes);
+				OVERLAYS.put(hitboxes, new Overlay(old == null ? ClientMc.debugOverlay(hitboxes) : old.before, until));
 			} else {
-				OVERLAYS.remove(entry);
-				entries.setStatus(entry, DebugScreenEntryStatus.NEVER);
+				OVERLAYS.remove(hitboxes);
 			}
+			ClientMc.debugOverlay(hitboxes, ClientMc.debugState(on));
 			JsonObject out = new JsonObject();
 			out.addProperty(hitboxes ? "hitboxes" : "chunk_borders", on);
 			return out;
@@ -184,7 +205,7 @@ public final class View {
 		Object target = args.has("pos") ? args.pos("pos") : Reads.parseUuid(args.string("uuid"));
 		long until = until(args);
 		return started(call, () -> {
-			if (target instanceof UUID uuid && Minecraft.getInstance().level.getEntity(uuid) == null) throw new Failure("not_found", "the client does not see entity " + uuid);
+			if (target instanceof UUID uuid && Aim.look(Minecraft.getInstance(), uuid) == null) throw new Failure("not_found", "the client does not see entity " + uuid);
 			if (HIGHLIGHTS.size() >= 256 && !HIGHLIGHTS.containsKey(target)) throw Failure.badRequest("too many highlights");
 			HIGHLIGHTS.put(target, until);
 			JsonObject out = new JsonObject();

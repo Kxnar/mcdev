@@ -30,25 +30,40 @@ macro_rules! names {
 
 names!(StateTarget {
     Summary, Player, Block, Inventory, Entity, Events, Target, Environment, Region, Nearby, Nbt,
-    Components, Registry, Tag, Recipe, Resource, Performance,
+    Components, Registry, Tag, Recipe, Resource, Sounds, Performance, Logs,
 });
 names!(Side { Server, Client });
 names!(TreeView { Screen, Tooltip });
 names!(ActAction {
     Look, Move, Use, Attack, Place, Interact, Key, Click, Type, Hover, Drag, Scroll, Dig, Goto, Follow,
 });
-names!(WorldAction { Command, Teleport, Setblock, Give, Save, Stop });
-names!(WaitFor { Ready, Screen, Block, Event, Pause, Step, Resume, TickRate });
+names!(WorldAction { Command, Teleport, Setblock, Give, Seed, Save, Stop });
+names!(WaitFor { Ready, Screen, Block, Event, Sound, Pause, Step, Resume, TickRate, Frames });
 names!(ShotAction { Shot, Capture, Orbit, Pose, CameraReset, Hitboxes, ChunkBorders, Highlight, ClearHighlights });
-names!(ReloadAction { Assets, Data, TweakList, TweakSet, TweakReset });
+names!(RecordAction { Record, Start, Stop });
+names!(TraceAction { Start, Stop });
+names!(Stage { Final, World, Ui });
+names!(ReloadAction { Assets, Data, Java, TweakList, TweakSet, TweakReset });
+/// Least severe first.
+#[derive(Clone, Copy, Debug, PartialEq, PartialOrd, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Level {
+    Debug,
+    Info,
+    Warn,
+    Error,
+}
 names!(Button { Left, Right, Middle });
 names!(Direction { Forward, Back, Left, Right, Jump, Sneak });
 names!(Face { Up, Down, North, South, East, West });
 
 args!(State {
     /// What to read. Defaults to summary. player, block, inventory, entity, environment, region,
-    /// nearby, nbt, registry, tag, recipe and performance read the server. target and resource
-    /// read the client. events reads both.
+    /// nearby, nbt, registry, tag and recipe read the server. target and resource
+    /// read the client. sounds, also from the client, has what is playing and what played recently, even
+    /// though a headless game is silent. events and performance read both. performance has frame, CPU and GPU times
+    /// of the last frames and tick times. logs reads the log and newest crash report from disk, also
+    /// after the game ended.
     target: StateTarget,
     /// Block position for block, inventory, environment, nbt, or the first corner of region. inventory without a position reads the player.
     pos: Pos,
@@ -64,7 +79,7 @@ args!(State {
     radius: f64,
     /// Registry for registry or tag, such as item or minecraft:item.
     registry: String,
-    /// Tag, recipe or resource file ID, or one registry entry.
+    /// Tag, recipe or resource file ID, or one registry entry. With sounds, only this one.
     id: String,
     /// Only registry entries in this namespace.
     namespace: String,
@@ -72,10 +87,14 @@ args!(State {
     slot: i32,
     /// Screen revision from tree. Required with slot.
     revision: i64,
-    /// Event cursor returned by an earlier call. Returns only later events.
+    /// Cursor returned by an earlier call to events, sounds or logs. Returns only what came later.
     after: String,
-    /// Maximum number of events or entries.
+    /// Maximum number of events, sounds or entries.
     limit: u32,
+    /// Least severe log level for logs, info by default.
+    level: Level,
+    /// Only log entries with this text.
+    contains: String,
 });
 
 args!(Tree {
@@ -89,10 +108,13 @@ args!(Act {
     /// it with the held item. dig: hold attack on pos until it breaks.
     /// key: a key such as escape, e or f3, or a mapping such as key.jump. click, hover, drag,
     /// scroll: slot, widget, part or xy on the open screen, with its revision. type: text.
-    /// goto: walk to pos over clear terrain. follow: walk after an entity.
+    /// goto: walk to pos around obstacles, with steps, jumps and short drops. follow: walk straight
+    /// after an entity.
     action: ActAction,
     /// Block position.
     pos: Pos,
+    /// Positions goto passes on the way, in order.
+    via: Vec<Pos>,
     /// Face to aim at. By default the first visible reachable face.
     face: Face,
     yaw: f32,
@@ -131,7 +153,8 @@ args!(Act {
 
 args!(World {
     /// command runs a Minecraft command as the player, or as the console without one. teleport,
-    /// setblock and give are shortcuts. save saves the world. stop saves and shuts the game down.
+    /// setblock and give are shortcuts. seed makes mobs, particles, drops and everything else random
+    /// repeat: pause, build the scene, seed, then step. save saves the world. stop saves and shuts the game down.
     action: WorldAction,
     /// Command text, without a leading slash.
     command: String,
@@ -146,13 +169,16 @@ args!(World {
     /// Item for give, in /give syntax.
     item: String,
     count: u32,
+    /// Any whole number from 0 to 2147483647.
+    seed: u32,
     dimension: String,
 });
 
 args!(Wait {
     /// ready: world loaded and, on a client, a player and a rendered frame. screen, block, event:
-    /// that condition. pause, step, resume: freeze server simulation, run exactly `ticks` more
-    /// ticks, continue. tick_rate: run `ticks` ticks at up to `rate` per second.
+    /// that condition. sound: one the player can hear. pause, step, resume: freeze server simulation, run exactly `ticks` more
+    /// ticks, continue. tick_rate: run `ticks` ticks at up to `rate` per second. frames: let the
+    /// client draw `frames` more frames and return their times.
     #[serde(rename = "for")]
     condition: WaitFor,
     /// Menu type, exact title or class from tree, or none.
@@ -160,12 +186,16 @@ args!(Wait {
     pos: Pos,
     /// Block ID to wait for at pos.
     block: String,
-    /// Event type such as pickup, screen, block, damage, death, or any.
+    /// Event type: screen, block, pickup, damage, death, chat, or any.
     event: String,
-    /// Event cursor. Retained events after it match immediately.
+    /// Sound ID such as minecraft:block.chest.open, whichever of its files is picked. Omit for any.
+    sound: String,
+    /// Event cursor, also from sounds. Retained events after it match immediately.
     after: String,
     ticks: u32,
     rate: f32,
+    /// Frames for frames.
+    frames: u32,
     dimension: String,
 });
 
@@ -175,6 +205,16 @@ args!(Shot {
     /// player until camera_reset. hitboxes and chunk_borders toggle overlays. highlight outlines
     /// a block or entity.
     action: ShotAction,
+    /// final (default) is the whole frame. world leaves out the HUD and screens. ui is only those,
+    /// on a transparent background.
+    stage: Stage,
+    /// With capture: advance the whole game by exactly 1/fps s between frames, however long each
+    /// takes to draw.
+    fixed: bool,
+    /// Frames per second for fixed, 60 by default.
+    fps: u32,
+    /// With fixed: seed all randomness first, so the same scene gives the same frames.
+    seed: u32,
     /// Framebuffer pixels: x, y, width, height.
     crop: [u32; 4],
     /// Frames to capture, 1 to 600.
@@ -197,10 +237,39 @@ args!(Shot {
     seconds: f32,
 });
 
+args!(Record {
+    /// record (default) films `seconds` and returns when the video is done. start returns once
+    /// filming, and stop ends it and returns the file. Needs ffmpeg.
+    action: RecordAction,
+    /// File ending in .mp4 or .webm. By default a new one in the run directory.
+    out: String,
+    seconds: f32,
+    /// Frames per second of the video, 60 by default.
+    fps: u32,
+    /// final (default) is the whole frame. world leaves out the HUD and screens. ui is only those,
+    /// transparent in a .webm.
+    stage: Stage,
+    /// Framebuffer pixels: x, y, width, height.
+    crop: [u32; 4],
+    /// Advance the whole game by exactly 1/fps s between frames, so a slow frame does not show.
+    fixed: bool,
+    /// With fixed: seed all randomness first, so the same scene gives the same film.
+    seed: u32,
+});
+
+args!(Trace {
+    /// start begins measuring where client and server spend their time. stop writes a trace for
+    /// Perfetto or chrome://tracing and returns the most expensive sections.
+    action: TraceAction,
+    /// Sections to return, by their own time.
+    limit: u32,
+});
+
 args!(Reload {
     /// assets: a client resource file. data: a server data file. Both read the project's source
-    /// file and report when the new content is in use. tweak_*: values a mod exposes for
-    /// development.
+    /// file and report when the new content is in use. java: compile edited sources and replace
+    /// their classes, mixins included. mc_state says in java_reload whether the game's Java takes "any
+    /// change" or only new "method bodies" and refuses the rest with restart_required. tweak_*: values a mod exposes for development.
     action: ReloadAction,
     /// File ID such as example:textures/block/lamp.png, or a tweak ID.
     id: String,
@@ -216,6 +285,8 @@ pub enum Request {
     World(World),
     Wait(Wait),
     Shot(Shot),
+    Record(Record),
+    Trace(Trace),
     Reload(Reload),
 }
 
@@ -234,13 +305,15 @@ pub fn tools() -> Vec<(&'static str, &'static str, Value)> {
         value
     }
     vec![
-        ("mc_state", "Read the running game: readiness, player, blocks, inventories, entities, registries, tags, recipes, resources, timings and recent events.", schema::<State>()),
+        ("mc_state", "Read the running game: readiness, player, blocks, inventories, entities, registries, tags, recipes, resources, sounds, frame and tick times, recent events and logs.", schema::<State>()),
         ("mc_tree", "List the open screen: menu type, slots, widgets, labels, bounds and the revision that screen actions need. Mods can also name what they draw themselves, on a screen or the HUD, as parts. Other custom drawing is only visible in mc_screenshot.", schema::<Tree>()),
         ("mc_act", "Give the player real input: look, move, use, attack, place, interact, dig, keys, and mouse actions on the open screen. Returns once input is dispatched; inspect the effect separately.", schema::<Act>()),
         ("mc_world", "Run Minecraft commands and set up the private test world, save it, or stop the game.", schema::<World>()),
         ("mc_wait", "Wait for a condition in the game, or control simulation time: pause, step, resume, tick_rate.", schema::<Wait>()),
         ("mc_screenshot", "Capture the next completed game frame, or a sequence of frames, and control the debug camera and overlays.", schema::<Shot>()),
-        ("mc_reload", "Apply an edited resource or data file to the live game, or change a development value a mod exposes.", schema::<Reload>()),
+        ("mc_record", "Film the game to a video file.", schema::<Record>()),
+        ("mc_trace", "Find out which code takes the time in frames and ticks.", schema::<Trace>()),
+        ("mc_reload", "Apply an edited resource, data file or Java source to the live game, or change a development value a mod exposes.", schema::<Reload>()),
     ]
 }
 
@@ -289,8 +362,24 @@ impl Request {
             Request::World(_) => "mc_world",
             Request::Wait(_) => "mc_wait",
             Request::Shot(_) => "mc_screenshot",
+            Request::Record(_) => "mc_record",
+            Request::Trace(_) => "mc_trace",
             Request::Reload(_) => "mc_reload",
         }
+    }
+
+    /// What the game is asked. It knows recordings as another way to capture frames.
+    pub fn wire(&self) -> (&'static str, Value) {
+        let mut args = self.args();
+        let map = args.as_object_mut().expect("arguments are an object");
+        map.remove("timeout_ms");
+        if let Request::Record(record) = self {
+            map.remove("out");
+            let action = if record.action == Some(RecordAction::Stop) { "record_stop" } else { "record" };
+            map.insert("action".into(), json!(action));
+            return ("mc_screenshot", args);
+        }
+        (self.tool(), args)
     }
 
     pub fn from_tool(tool: &str, args: Value) -> Result<Request, String> {
@@ -302,6 +391,8 @@ impl Request {
             "mc_world" => Request::World(serde_json::from_value(args).map_err(bad)?),
             "mc_wait" => Request::Wait(serde_json::from_value(args).map_err(bad)?),
             "mc_screenshot" => Request::Shot(serde_json::from_value(args).map_err(bad)?),
+            "mc_record" => Request::Record(serde_json::from_value(args).map_err(bad)?),
+            "mc_trace" => Request::Trace(serde_json::from_value(args).map_err(bad)?),
             "mc_reload" => Request::Reload(serde_json::from_value(args).map_err(bad)?),
             _ => return Err(format!("unknown tool {tool}")),
         })
@@ -315,6 +406,8 @@ impl Request {
             Request::World(a) => json!(a),
             Request::Wait(a) => json!(a),
             Request::Shot(a) => json!(a),
+            Request::Record(a) => json!(a),
+            Request::Trace(a) => json!(a),
             Request::Reload(a) => json!(a),
         }
     }
@@ -327,6 +420,8 @@ impl Request {
             Request::World(a) => a.timeout_ms,
             Request::Wait(a) => a.timeout_ms,
             Request::Shot(a) => a.timeout_ms,
+            Request::Record(a) => a.timeout_ms,
+            Request::Trace(a) => a.timeout_ms,
             Request::Reload(a) => a.timeout_ms,
         }
     }
@@ -339,6 +434,8 @@ impl Request {
             Request::World(a) => &mut a.timeout_ms,
             Request::Wait(a) => &mut a.timeout_ms,
             Request::Shot(a) => &mut a.timeout_ms,
+            Request::Record(a) => &mut a.timeout_ms,
+            Request::Trace(a) => &mut a.timeout_ms,
             Request::Reload(a) => &mut a.timeout_ms,
         } = timeout_ms;
     }

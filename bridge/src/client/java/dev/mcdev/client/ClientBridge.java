@@ -2,7 +2,6 @@ package dev.mcdev.client;
 
 import java.util.List;
 import java.util.Optional;
-import java.util.OptionalLong;
 import java.util.concurrent.TimeUnit;
 
 import com.google.gson.JsonElement;
@@ -11,7 +10,10 @@ import dev.mcdev.Bridge;
 import dev.mcdev.Call;
 import dev.mcdev.ClientSide;
 import dev.mcdev.Failure;
+import dev.mcdev.GameClock;
 import dev.mcdev.GameThread;
+import dev.mcdev.Mc;
+import dev.mcdev.Randomness;
 import dev.mcdev.Reads;
 import dev.mcdev.Reply;
 import dev.mcdev.Router;
@@ -25,15 +27,12 @@ import net.minecraft.client.gui.screens.TitleScreen;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.HolderLookup;
 import net.minecraft.core.registries.Registries;
-import net.minecraft.world.Difficulty;
+import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.level.GameType;
-import net.minecraft.world.level.LevelSettings;
-import net.minecraft.world.level.WorldDataConfiguration;
 import net.minecraft.world.level.biome.Biomes;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.levelgen.FlatLevelSource;
 import net.minecraft.world.level.levelgen.WorldDimensions;
-import net.minecraft.world.level.levelgen.WorldOptions;
 import net.minecraft.world.level.levelgen.flat.FlatLayerInfo;
 import net.minecraft.world.level.levelgen.flat.FlatLevelGeneratorSettings;
 import net.minecraft.world.level.levelgen.presets.WorldPresets;
@@ -45,11 +44,19 @@ public final class ClientBridge implements ClientModInitializer, ClientSide {
 	/** How long a screen with buttons may stay up during startup before it counts as a question. */
 	private static final long QUESTION_NANOS = TimeUnit.SECONDS.toNanos(3);
 
+	/** Whether this run draws without any display server. */
+	public static final boolean HEADLESS = Bridge.ACTIVE && Boolean.getBoolean("mcdev.headless");
+	/** Whether this run keeps its window off the desktop. */
+	public static final boolean HIDDEN = Bridge.ACTIVE && Boolean.getBoolean("mcdev.hidden");
+
 	static final GameThread TICK = new GameThread("client", Minecraft::getInstance);
 	static final GameThread FRAME = new GameThread("render", Minecraft::getInstance);
 
+	/** How often everything that moves by itself was put back to its start. Client thread only. */
+	public static int restarts;
+
 	/** Client thread only. */
-	private static boolean opened;
+	private static boolean started, opened;
 
 	@Override
 	public void onInitializeClient() {
@@ -62,10 +69,12 @@ public final class ClientBridge implements ClientModInitializer, ClientSide {
 
 	public static void endTick() {
 		if (!Bridge.ACTIVE) return;
+		if (!started) GameClock.install();
+		started = true;
 		Minecraft minecraft = Minecraft.getInstance();
-		if (!opened && minecraft.gui.overlay() == null && minecraft.gui.screen() instanceof TitleScreen) {
+		if (!opened && ClientMc.overlay() == null && ClientMc.screen() instanceof TitleScreen) {
 			opened = true;
-			minecraft.schedule(() -> openWorld(minecraft));
+			ClientMc.schedule(ClientMc::openWorld);
 		}
 		View.tick();
 		TICK.boundary();
@@ -73,6 +82,7 @@ public final class ClientBridge implements ClientModInitializer, ClientSide {
 
 	public static void endFrame() {
 		if (!Bridge.ACTIVE) return;
+		Randomness.drawing(false);
 		Screens.endFrame();
 		Frames.completed();
 		FRAME.boundary();
@@ -92,19 +102,11 @@ public final class ClientBridge implements ClientModInitializer, ClientSide {
 
 	// The world.
 
-	private static void openWorld(Minecraft minecraft) {
-		if (minecraft.getLevelSource().levelExists(World.NAME)) {
-			minecraft.createWorldOpenFlows().openWorld(World.NAME, () -> minecraft.gui.setScreen(new TitleScreen()));
-			return;
-		}
-		LevelSettings settings = new LevelSettings(World.NAME, GameType.SURVIVAL,
-				new LevelSettings.DifficultySettings(Difficulty.NORMAL, false, false), true, WorldDataConfiguration.DEFAULT);
-		WorldOptions options = WorldOptions.defaultWithRandomSeed().withSeed(OptionalLong.of(0)).withStructures(false);
-		minecraft.createWorldOpenFlows().createFreshLevel(World.NAME, settings, options, ClientBridge::flat, new TitleScreen());
-	}
-
 	/** Bedrock at the bottom and grass at Y=64. dev.gradle writes the same layers for a dedicated server. */
-	private static WorldDimensions flat(HolderLookup.Provider registries) {
+	//? if >=1.21.11 {
+	static WorldDimensions flat(HolderLookup.Provider registries) {
+	//?} else
+	/*static WorldDimensions flat(net.minecraft.core.RegistryAccess registries) {*/
 		FlatLevelGeneratorSettings defaults = FlatLevelGeneratorSettings.getDefault(
 				registries.lookupOrThrow(Registries.BIOME), registries.lookupOrThrow(Registries.STRUCTURE_SET), registries.lookupOrThrow(Registries.PLACED_FEATURE));
 		FlatLevelGeneratorSettings layers = defaults.withBiomeAndLayers(List.of(
@@ -116,8 +118,8 @@ public final class ClientBridge implements ClientModInitializer, ClientSide {
 	/** Null once the player can act and the surroundings can be drawn. */
 	private static String missing() {
 		Minecraft minecraft = Minecraft.getInstance();
-		if (minecraft.gui.overlay() != null) return "resources are still loading";
-		Screen screen = minecraft.gui.screen();
+		if (ClientMc.overlay() != null) return "resources are still loading";
+		Screen screen = ClientMc.screen();
 		if (minecraft.level == null || minecraft.player == null || screen instanceof LevelLoadingScreen) {
 			return "the world is not open" + (screen == null ? "" : ", the current screen is " + Screens.describe(screen).get("class").getAsString() + " \"" + screen.getTitle().getString() + "\"");
 		}
@@ -161,13 +163,13 @@ public final class ClientBridge implements ClientModInitializer, ClientSide {
 					asked[0] = Screens.revision();
 					asked[1] = System.nanoTime();
 				} else if (System.nanoTime() - asked[1] > QUESTION_NANOS) {
-					throw new Failure("screen_waiting", missing[0] + " and it waits for a choice. Read tree and click one", Screens.describe(Minecraft.getInstance().gui.screen()));
+					throw new Failure("screen_waiting", missing[0] + " and it waits for a choice. Read tree and click one", Screens.describe(ClientMc.screen()));
 				}
 				return null;
 			}
 			missing[0] = "the terrain is still being drawn";
 			frames[0]++;
-			return frames[0] > READY_FRAMES && Minecraft.getInstance().levelRenderer.hasRenderedAllSections() || frames[0] > 600 ? Boolean.TRUE : null;
+			return frames[0] > READY_FRAMES && ClientMc.terrainDrawn() || frames[0] > 600 ? Boolean.TRUE : null;
 		});
 	}
 
@@ -179,7 +181,7 @@ public final class ClientBridge implements ClientModInitializer, ClientSide {
 			JsonObject out = new JsonObject();
 			out.addProperty("ready", missing == null);
 			if (missing != null) out.addProperty("waiting_for", missing);
-			out.add("screen", Screens.describe(minecraft.gui.screen()));
+			out.add("screen", Screens.describe(ClientMc.screen()));
 			out.addProperty("revision", Screens.revision());
 			out.addProperty("frame", Frames.count());
 			out.addProperty("framebuffer_width", minecraft.getWindow().getWidth());
@@ -204,6 +206,11 @@ public final class ClientBridge implements ClientModInitializer, ClientSide {
 	}
 
 	@Override
+	public JsonElement awaitFrames(Call call) {
+		return Frames.await(call);
+	}
+
+	@Override
 	public JsonElement act(Call call) {
 		return Actions.act(call);
 	}
@@ -225,10 +232,39 @@ public final class ClientBridge implements ClientModInitializer, ClientSide {
 			JsonObject out = new JsonObject();
 			out.addProperty("fps", minecraft.getFps());
 			out.addProperty("fps_window_ms", 1000);
-			out.addProperty("last_frame_ms", World.round(minecraft.getFrameTimeNs() / 1e6));
-			out.addProperty("framerate_limit", minecraft.getFramerateLimitTracker().getFramerateLimit());
+			out.addProperty("framerate_limit", ClientMc.framerateLimit());
+			Frames.timing(1200).entrySet().forEach(entry -> out.add(entry.getKey(), entry.getValue()));
 			return out;
 		});
+	}
+
+	@Override
+	public void seed(Call call, int seed) {
+		TICK.run(call, () -> {
+			Minecraft minecraft = inWorld();
+			// Before the sequence starts: a class loaded for the first time may draw from it.
+			var shared = ClientMc.sharedRandoms();
+			Randomness.seedClient(seed);
+			minecraft.level.getRandom().setSeed(Randomness.next());
+			minecraft.level.randValue = (int) Randomness.next();
+			Mc.soundRandom(minecraft.level).setSeed(Randomness.next());
+			shared.forEach(random -> random.setSeed(Randomness.next()));
+			// Those in the air came from another sequence.
+			minecraft.particleEngine.clearParticles();
+			ClientMc.steadyLight();
+			restarts++;
+			return Randomness.entities(minecraft.level.entitiesForRendering());
+		});
+	}
+
+	@Override
+	public boolean paused() {
+		return Minecraft.getInstance().isPaused();
+	}
+
+	@Override
+	public GameType gameMode(Player player) {
+		return player == Minecraft.getInstance().player ? ClientMc.gameMode() : null;
 	}
 
 	@Override

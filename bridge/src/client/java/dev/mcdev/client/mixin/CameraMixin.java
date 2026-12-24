@@ -9,8 +9,11 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
 @Mixin(Camera.class)
 abstract class CameraMixin {
+	//? if >=26.1 {
 	@Inject(method = "alignWithEntity", at = @At("RETURN"))
-	private void mcdev$override(float partialTicks, CallbackInfo info) {
+	//?} else
+	/*@Inject(method = "setup", at = @At("RETURN"))*/
+	private void mcdev$override(CallbackInfo info) {
 		View.apply((Camera) (Object) this);
 	}
 }

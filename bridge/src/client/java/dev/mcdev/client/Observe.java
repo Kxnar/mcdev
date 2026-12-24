@@ -51,6 +51,7 @@ final class Observe {
 					yield Reads.block(minecraft.level, pos);
 				}
 				case "target" -> target(minecraft);
+				case "sounds" -> Sounds.read(args);
 				default -> throw Failure.badRequest(target + " has no client view");
 			};
 		});
@@ -58,26 +59,24 @@ final class Observe {
 
 	static JsonObject hit(HitResult hit) {
 		JsonObject out = new JsonObject();
-		switch (hit) {
-			case BlockHitResult block when block.getType() == HitResult.Type.BLOCK -> {
-				out.addProperty("hit", "block");
-				out.add("pos", Reads.pos(block.getBlockPos()));
-				out.addProperty("face", block.getDirection().getName());
-				out.add("point", Reads.vec(hit.getLocation()));
-			}
-			case EntityHitResult entity -> {
-				out.addProperty("hit", "entity");
-				out.addProperty("uuid", entity.getEntity().getStringUUID());
-				out.addProperty("type", BuiltInRegistries.ENTITY_TYPE.getKey(entity.getEntity().getType()).toString());
-				out.add("point", Reads.vec(hit.getLocation()));
-			}
-			case null, default -> out.addProperty("hit", "miss");
+		if (hit instanceof BlockHitResult block && block.getType() == HitResult.Type.BLOCK) {
+			out.addProperty("hit", "block");
+			out.add("pos", Reads.pos(block.getBlockPos()));
+			out.addProperty("face", block.getDirection().getName());
+			out.add("point", Reads.vec(hit.getLocation()));
+		} else if (hit instanceof EntityHitResult entity) {
+			out.addProperty("hit", "entity");
+			out.addProperty("uuid", entity.getEntity().getStringUUID());
+			out.addProperty("type", BuiltInRegistries.ENTITY_TYPE.getKey(entity.getEntity().getType()).toString());
+			out.add("point", Reads.vec(hit.getLocation()));
+		} else {
+			out.addProperty("hit", "miss");
 		}
 		return out;
 	}
 
 	private static JsonObject target(Minecraft minecraft) {
-		minecraft.pick(1.0F);
+		ClientMc.pick();
 		JsonObject out = Reads.observed(minecraft.level);
 		HitResult hit = minecraft.hitResult;
 		hit(hit).entrySet().forEach(field -> out.add(field.getKey(), field.getValue()));
@@ -126,10 +125,11 @@ final class Observe {
 		JsonObject out = new JsonObject();
 		out.addProperty("id", id.toString());
 		out.addProperty("side", "client");
-		String winner = stack.getLast().sourcePackId();
+		Resource last = stack.get(stack.size() - 1);
+		String winner = last.sourcePackId();
 		out.addProperty("pack", winner);
 		byte[] bytes;
-		try (InputStream in = stack.getLast().open()) {
+		try (InputStream in = last.open()) {
 			bytes = in.readAllBytes();
 		}
 		out.addProperty("bytes", bytes.length);

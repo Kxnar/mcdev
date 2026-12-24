@@ -148,7 +148,7 @@ mcdev resume</code></pre>
 
 <section class="band"><div class="inner">
   <h2>What an agent can do in the game</h2>
-  <p class="lead">Every action is a shell command and also part of one of seven MCP tools. Results are JSON or PNG.</p>
+  <p class="lead">Everything done in the game is a shell command and also part of an MCP tool. Results are JSON, pictures or video.</p>
   <div class="tools" id="tools"></div>
 </div></section>
 
@@ -170,9 +170,9 @@ mcdev shot > chest.png</code></pre></div>
     <dl class="facts">
       <div><dt>Nothing ends up in your mod</dt><dd>The helper mod is loaded only when you pass <code>-I</code>. Normal runs and the JAR you publish contain none of it.</dd></div>
       <div><dt>It keeps to its own test world</dt><dd>Each run gets a private directory. It never opens your saves, does not sign in, and is reached through a local socket, not the network.</dd></div>
-      <div><dt>It also runs without a display</dt><dd><code>runServer</code> gives an agent blocks, commands, events and exact ticks on a machine with no screen.</dd></div>
-      <div><dt>What it has been tested on</dt><dd>Linux, Java 25, Minecraft 26.4.1, Fabric Loader 0.20.1 and Loom 1.19.7, with software rendering. Other versions, graphics cards and shader mods have not been tried.</dd></div>
-      <div><dt>What needs a restart</dt><dd>Edited textures, models, language files, recipes and tags load into the running game. Changed Java code and new content need a restart.</dd></div>
+      <div><dt>It also runs without a display</dt><dd>On Linux the whole client runs on a machine with no screen, pictures and input included. <code>runServer</code> works too.</dd></div>
+      <div><dt>What it has been tested on</dt><dd>Linux, with Minecraft 1.20.1, 1.21.1, 1.21.11, 26.2 and 26.4.1. Other versions are refused. Kotlin mods and Iris with a shader pack work too.</dd></div>
+      <div><dt>What needs a restart</dt><dd>Edited textures, models, language files, recipes, tags and Java method bodies load into the running game. With JetBrains’ Java, so do new methods, fields and mixins. New blocks and items need a restart.</dd></div>
     </dl>
   </div>
 </div></section>
@@ -240,12 +240,15 @@ mcdev shot > chest.png</code></pre></div>
   $('closed').textContent = CAPTURES.closed.state;
 
   $('tools').append(...[
-    ['Look', 'The player, blocks, inventories, entities, recipes, tags, timings and recent events.', ['mcdev state block 0 65 2', 'mcdev state recipe example:lamp', 'mcdev events --follow']],
-    ['Play', 'Real player input that respects reach: walk, dig, place, click, drag and type.', ['mcdev interact 0 65 2', 'mcdev dig 3 65 1', 'mcdev click slot 3 --revision 7']],
+    ['Look', 'The player, blocks, inventories, entities, recipes, tags, timings, sounds and recent events.', ['mcdev state block 0 65 2', 'mcdev state sounds', 'mcdev events --follow']],
+    ['Play', 'Real player input that respects reach: walk, dig, place, click, drag and type.', ['mcdev interact 0 65 2', 'mcdev goto 12 65 -4', 'mcdev click slot 3 --revision 7']],
     ['Set up', 'Any Minecraft command, with shortcuts for the common ones, in a private world.', ['mcdev setblock 0 65 2 minecraft:chest', 'mcdev command "time set day"', 'mcdev save']],
-    ['Wait', 'For a screen, block or event, or for a set number of ticks.', ['mcdev wait screen heliograph:kiln', 'mcdev step 20', 'mcdev tick rate 200 --for 400']],
-    ['Take pictures', 'One frame or many, from the player’s view or from a separate camera.', ['mcdev shot > now.png', 'mcdev camera orbit 0 65 2', 'mcdev capture --frames 60']],
-    ['Change things live', 'Apply an edited texture or recipe, or a value the mod exposes for tuning.', ['mcdev reload data example:recipe/lamp.json', 'mcdev tweak heliograph:beam.width 2', 'mcdev tweak reset']],
+    ['Wait', 'For a screen, block, sound or event, or for a set number of ticks.', ['mcdev wait screen heliograph:kiln', 'mcdev step 20', 'mcdev tick rate 200 --for 400']],
+    ['Take pictures and film', 'The whole frame, the world or just the interface, from the player’s view or a separate camera.', ['mcdev shot --no-hud --out now.png', 'mcdev camera orbit 0 65 2', 'mcdev record out.mp4 --seconds 5 --fixed']],
+    ['Change things live', 'Apply an edited texture, recipe or Java method, or a value the mod exposes for tuning.', ['mcdev reload data example:recipe/lamp.json', 'mcdev reload java', 'mcdev tweak heliograph:beam.width 2']],
+    ['Find what is slow', 'Frame, GPU and tick times, and a trace of where they go, by entity and block entity type.', ['mcdev state performance', 'mcdev wait frames 300', 'mcdev trace start']],
+    ['Repeat a check', 'Commands and expectations in a file, and pictures compared with ones you kept.', ['mcdev test checks/*.mcdev', 'mcdev snapshot kiln', 'mcdev diff before.png after.png']],
+    ['Read the log', 'Warnings, stack traces and the newest crash report, also after the game is gone.', ['mcdev logs --level warn', 'mcdev logs --contains heliograph', 'mcdev logs --after CURSOR']],
   ].map(([title, text, commands]) => {
     const group = make('div');
     group.append(make('h3', title), make('p', text), ...commands.map(command => make('code', command)));

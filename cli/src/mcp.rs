@@ -1,6 +1,6 @@
 //! The same requests over the Model Context Protocol on stdio. Starts without a game.
 
-use crate::link::{self, Cancel, Error, Images};
+use crate::link::{Cancel, Error, Images};
 use crate::request::{Request, tools};
 use crate::run::Run;
 use serde_json::{Value, json};
@@ -11,9 +11,12 @@ use std::thread;
 
 const VERSIONS: [&str; 4] = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 const INSTRUCTIONS: &str = "Drives the Minecraft client or server started from this Fabric checkout with \
-`./gradlew -I \"$MCDEV_HOME/dev.gradle\" runClient` (or runServer). Leave that task running and call mc_wait \
+`MCDEV_HEADLESS=1 ./gradlew -I \"$MCDEV_HOME/dev.gradle\" runClient` (or runServer). MCDEV_HEADLESS=1 opens no window and plays no \
+sound, and everything still works. Leave it out if the user wants to watch. Leave that task running and call mc_wait \
 {\"for\":\"ready\"} first. Calls act on a private test world. Reads show the server unless side is client. Screen actions \
-need the revision from mc_tree. To load changed Java code, call mc_world {\"action\":\"stop\"} and run the Gradle task again.";
+need the revision from mc_tree. mc_state {\"target\":\"logs\"} has the game's log, and {\"target\":\"sounds\"} what can be heard. \
+After editing resources, data or Java, call mc_reload. Only if it answers restart_required, or for code that already ran such \
+as registering a block or item, call mc_world {\"action\":\"stop\"} and run the Gradle task again.";
 
 fn base64(bytes: &[u8]) -> String {
     const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -37,7 +40,7 @@ fn call(params: &Value, cancel: &Cancel) -> Result<Vec<Value>, Error> {
     let name = params["name"].as_str().unwrap_or_default();
     let args = params.get("arguments").filter(|a| !a.is_null()).cloned().unwrap_or(json!({}));
     let request = Request::from_tool(name, args).map_err(|e| Error::new("bad_request", e))?;
-    let (result, images) = link::send(&Run::find()?, &request, cancel)?;
+    let (result, images) = crate::dispatch(&Run::find()?, &request, cancel)?;
     let mut content = vec![json!({"type": "text", "text": result.to_string()})];
     if let Images::One(png) = images {
         content.insert(0, json!({"type": "image", "data": base64(&png), "mimeType": "image/png"}));

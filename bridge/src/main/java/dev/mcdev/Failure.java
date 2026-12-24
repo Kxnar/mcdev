@@ -1,5 +1,9 @@
 package dev.mcdev;
 
+import java.util.concurrent.CancellationException;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
+
 import com.google.gson.JsonObject;
 
 /** A request that failed in a way the caller should see. */
@@ -19,6 +23,18 @@ public final class Failure extends RuntimeException {
 
 	public static Failure badRequest(String message) {
 		return new Failure("bad_request", message);
+	}
+
+	/** Why a finished future failed. */
+	public static Throwable of(CompletableFuture<?> failed) {
+		try {
+			failed.join();
+			throw new IllegalStateException("it did not fail");
+		} catch (CompletionException e) {
+			return e.getCause() == null ? e : e.getCause();
+		} catch (CancellationException e) {
+			return e;
+		}
 	}
 
 	public JsonObject toJson() {

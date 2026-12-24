@@ -1,0 +1,41 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1040 260" width="1040" height="260" role="img" aria-labelledby="title">
+  <title id="title">mcdev — Simple headless testing for agent-driven Minecraft mod development</title>
+  <defs>
+    <pattern id="grid" width="84" height="48" patternUnits="userSpaceOnUse">
+      <path d="M0 0 84 48 M84 0 0 48" stroke="#302a2b"/>
+    </pattern>
+    <linearGradient id="fade">
+      <stop stop-color="#0c0c0c" offset=".5"/>
+      <stop stop-color="#0c0c0c" stop-opacity="0" offset=".85"/>
+    </linearGradient>
+    <g id="block" stroke="#0c0c0c" stroke-width="2" stroke-linejoin="round">
+      <path fill="#383438" d="M0 0 42-24 84 0 42 24Z"/>
+      <path fill="#231f23" d="M0 0 42 24V72L0 48Z"/>
+      <path fill="#191719" d="M84 0 42 24V72L84 48Z"/>
+    </g>
+  </defs>
+  <rect width="1040" height="260" fill="#0c0c0c"/>
+  <path fill="url(#grid)" d="M420 0H1040V260H420Z"/>
+  <rect width="1040" height="260" fill="url(#fade)"/>
+  <g xmlns:xlink="http://www.w3.org/1999/xlink">
+    <use xlink:href="#block" x="798" y="72"/>
+    <use xlink:href="#block" x="756" y="96"/>
+    <use xlink:href="#block" x="882" y="120"/>
+    <use xlink:href="#block" x="840" y="144"/>
+    <use xlink:href="#block" x="714" y="168"/>
+  </g>
+  <g transform="translate(798 72)" stroke="#0c0c0c" stroke-width="2">
+    <path fill="#ff667b" d="M0 0 42-24 84 0 42 24Z"/>
+    <path fill="#dc1f3a" d="M0 0 42 24V72L0 48Z"/>
+    <path fill="#99142b" d="M84 0 42 24V72L84 48Z"/>
+    <path transform="matrix(1 .571 0 1 0 0)" d="m9 15 9 9-9 9m12 0h12" stroke="#fff" stroke-width="4" fill="none"/>
+  </g>
+  <g font-family="Arial, Helvetica, sans-serif" font-weight="bold" fill="#f2f2ef">
+    <text x="46" y="45" font-size="27" letter-spacing="-1">mcdev<tspan fill="#f3536a">_</tspan></text>
+    <g font-size="51" letter-spacing="-2">
+      <text x="43" y="111">Simple headless testing</text>
+      <text x="43" y="166">for agent-driven Minecraft</text>
+      <text x="43" y="221">mod development</text>
+    </g>
+  </g>
+</svg>

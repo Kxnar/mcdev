@@ -27,7 +27,7 @@ final class Held implements AutoCloseable {
 		if (!this.used) return;
 		ClientBridge.TICK.cleanUp(() -> {
 			Input.expect(null);
-			for (InputConstants.Key key : this.keys.reversed()) Input.set(key, false);
+			for (InputConstants.Key key : Input.reversed(this.keys)) Input.set(key, false);
 			this.keys.clear();
 		});
 	}

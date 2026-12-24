@@ -8,13 +8,14 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ThreadLocalRandom;
+import java.util.function.Predicate;
 
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 
 /** Recent short-lived changes. Each kind has its own ring, so a burst of block changes cannot push out a screen. */
 public final class Events {
-	public static final List<String> KINDS = List.of("screen", "block", "pickup", "damage", "death");
+	public static final List<String> KINDS = List.of("screen", "block", "pickup", "damage", "death", "chat", "sound");
 	private static final int PER_KIND = 256;
 
 	private record Event(long seq, String kind, JsonObject json) {
@@ -77,16 +78,25 @@ public final class Events {
 		}
 	}
 
-	/** Matching events after the cursor, oldest first. With no cursor, the most recent ones. */
-	public synchronized JsonObject read(String kind, String cursor, int limit) {
+	/** Matching events after the cursor, oldest first. With no cursor, the most recent ones. Any means all but sounds, of which there are too many. */
+	public JsonObject read(String kind, String cursor, int limit) {
+		return this.read(kind, event -> true, cursor, limit);
+	}
+
+	/** Sounds with this ID, or all if it is null. */
+	public JsonObject sounds(String id, String cursor, int limit) {
+		return this.read("sound", sound -> id == null || id.equals(sound.get("id").getAsString()), cursor, limit);
+	}
+
+	private synchronized JsonObject read(String kind, Predicate<JsonObject> wanted, String cursor, int limit) {
 		if (!kind.equals("any") && !KINDS.contains(kind)) throw Failure.badRequest("unknown event type " + kind + ", expected any, " + String.join(", ", KINDS));
 		long after = cursor == null ? 0 : this.after(cursor);
 		List<Event> found = new ArrayList<>();
 		JsonArray dropped = new JsonArray();
 		this.rings.forEach((name, ring) -> {
-			if (!kind.equals("any") && !kind.equals(name)) return;
+			if (kind.equals("any") ? name.equals("sound") : !kind.equals(name)) return;
 			if (ring.lastDropped > after) dropped.add(name);
-			for (Event event : ring.events) if (event.seq > after) found.add(event);
+			for (Event event : ring.events) if (event.seq > after && wanted.test(event.json)) found.add(event);
 		});
 		found.sort(Comparator.comparingLong(Event::seq));
 		boolean more = found.size() > limit;
@@ -96,7 +106,7 @@ public final class Events {
 		for (Event event : page) events.add(event.json);
 		JsonObject out = new JsonObject();
 		out.add("events", events);
-		out.addProperty("cursor", cursor != null && more ? this.session + ":" + page.getLast().seq : this.cursor());
+		out.addProperty("cursor", cursor != null && more ? this.session + ":" + page.get(page.size() - 1).seq : this.cursor());
 		if (more) out.addProperty("more", true);
 		if (!dropped.isEmpty()) out.add("dropped", dropped);
 		return out;

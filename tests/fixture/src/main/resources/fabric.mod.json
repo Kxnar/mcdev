@@ -1,0 +1,14 @@
+{
+	"schemaVersion": 1,
+	"id": "fixture",
+	"version": "1.0.0",
+	"name": "Fixture",
+	"description": "What the smoke test drives.",
+	"environment": "*",
+	"entrypoints": {
+		"main": ["fixture.Fixture"],
+		"mcdev:tweaks": ["fixture.Exposed"],
+		"mcdev:tree": ["fixture.Hud"]
+	},
+	"mixins": ["fixture.mixins.json"]
+}

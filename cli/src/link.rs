@@ -1,6 +1,6 @@
 //! One request per connection to the running game.
 
-use crate::request::{ActAction, Request, ShotAction, WaitFor};
+use crate::request::{ActAction, RecordAction, Request, ShotAction, WaitFor};
 use crate::run::Run;
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -73,11 +73,23 @@ fn default_timeout(request: &Request) -> Duration {
         Request::World(_) => seconds(60),
         Request::Wait(w) if w.condition == Some(WaitFor::Ready) => seconds(180),
         Request::Wait(w) => seconds(30) + ticks(w.ticks),
-        Request::Shot(s) if s.action == Some(ShotAction::Capture) => seconds(60),
+        Request::Shot(s) if s.action == Some(ShotAction::Capture) => seconds(if s.fixed == Some(true) { 600 } else { 60 }),
         Request::Shot(_) => seconds(15),
+        Request::Record(r) if r.action == Some(RecordAction::Stop) => seconds(15),
+        Request::Record(r) if r.fixed == Some(true) => MAX_TIMEOUT,
+        Request::Record(r) => r.seconds.map_or(MAX_TIMEOUT, |s| seconds(30) + Duration::from_secs_f32(s.clamp(0.0, 3600.0))),
+        Request::Trace(_) => seconds(60),
         Request::Reload(_) => seconds(120),
     };
     timeout.min(MAX_TIMEOUT)
+}
+
+/// What the game sends before its result.
+enum Part<'a> {
+    /// A PNG and the frame it shows.
+    Png(Value, Vec<u8>),
+    /// A video frame: the format, its place in the video and four bytes a pixel.
+    Raw(&'a Value, u64, Vec<u8>),
 }
 
 /// What a request returned besides its JSON result.
@@ -101,13 +113,10 @@ fn read_message(stream: &mut UnixStream) -> io::Result<(u8, Vec<u8>)> {
     Ok((head[4], read_exact(stream, size)?))
 }
 
-fn exchange(stream: &mut UnixStream, request: &Request, timeout: Duration, mut image: impl FnMut(Value, Vec<u8>) -> io::Result<()>) -> io::Result<Value> {
-    let mut args = request.args();
-    if let Some(map) = args.as_object_mut() {
-        map.remove("timeout_ms");
-    }
+fn exchange(stream: &mut UnixStream, request: &Request, timeout: Duration, mut part: impl FnMut(Part) -> io::Result<()>) -> io::Result<Value> {
+    let (tool, args) = request.wire();
     let millis = (timeout.as_millis() as u64).max(1);
-    let body = serde_json::to_vec(&json!({"tool": request.tool(), "args": args, "timeout_ms": millis}))?;
+    let body = serde_json::to_vec(&json!({"tool": tool, "args": args, "timeout_ms": millis}))?;
     stream.set_read_timeout(Some(timeout + GRACE))?;
     stream.write_all(&(body.len() as u32).to_be_bytes())?;
     stream.write_all(&body)?;
@@ -121,7 +130,12 @@ fn exchange(stream: &mut UnixStream, request: &Request, timeout: Duration, mut i
                 }
                 about = Some(message);
             }
-            (b'P', png) => image(about.take().unwrap_or(Value::Null), png)?,
+            (b'P', png) => part(Part::Png(about.take().unwrap_or(Value::Null), png))?,
+            (b'R', mut body) if body.len() >= 8 => {
+                let pixels = body.split_off(8);
+                let index = u64::from_be_bytes(body.try_into().expect("eight bytes are left"));
+                part(Part::Raw(about.as_ref().unwrap_or(&Value::Null), index, pixels))?;
+            }
             _ => return Err(io::Error::other("unexpected reply")),
         }
     }
@@ -165,7 +179,41 @@ impl Captures {
     }
 }
 
+/// Sends a request that is answered with video frames.
+pub fn stream(run: &Run, request: &Request, cancel: &Cancel, mut frame: impl FnMut(&Value, u64, Vec<u8>) -> io::Result<()>) -> Result<Value, Error> {
+    transact(run, request, cancel, |part| match part {
+        Part::Raw(about, index, pixels) => frame(about, index, pixels),
+        Part::Png(..) => Err(io::Error::other("unexpected image")),
+    })
+}
+
 pub fn send(run: &Run, request: &Request, cancel: &Cancel) -> Result<(Value, Images), Error> {
+    let mut captures = match request {
+        Request::Shot(s) if s.action == Some(ShotAction::Capture) && run.check()? => Some(Captures::new(run).map_err(|e| Error::new("write_failed", e.to_string()))?),
+        _ => None,
+    };
+    let mut images = Images::None;
+    let sent = transact(run, request, cancel, |part| match (part, &mut captures) {
+        (Part::Png(about, png), Some(captures)) => captures.add(about, &png),
+        (Part::Png(_, png), None) => {
+            images = Images::One(png);
+            Ok(())
+        }
+        (Part::Raw(..), _) => Err(io::Error::other("unexpected video")),
+    });
+    if let (Err(_), Some(captures)) = (&sent, &captures) {
+        // Leaves nothing behind if the request failed at once.
+        let _ = fs::remove_dir(&captures.dir);
+    }
+    let mut result = sent?;
+    if let Some(captures) = captures {
+        result["dir"] = json!(captures.dir);
+        result["frames"] = json!(captures.frames);
+    }
+    Ok((result, images))
+}
+
+fn transact(run: &Run, request: &Request, cancel: &Cancel, part: impl FnMut(Part) -> io::Result<()>) -> Result<Value, Error> {
     let timeout = request.timeout_ms().map_or_else(|| default_timeout(request), Duration::from_millis);
     if timeout.is_zero() || timeout > MAX_TIMEOUT {
         return Err(Error::new("bad_request", "the timeout must be between 1 ms and 1 hour"));
@@ -198,29 +246,13 @@ pub fn send(run: &Run, request: &Request, cancel: &Cancel) -> Result<(Value, Ima
     cancel.attach(&stream).map_err(lost)?;
 
     let remaining = deadline.saturating_duration_since(Instant::now());
-    let mut captures = match request {
-        Request::Shot(s) if s.action == Some(ShotAction::Capture) => Some(Captures::new(run).map_err(|e| Error::new("write_failed", e.to_string()))?),
-        _ => None,
-    };
-    let mut images = Images::None;
-    let message = exchange(&mut stream, request, remaining, |about, png| match &mut captures {
-        Some(captures) => captures.add(about, &png),
-        None => {
-            images = Images::One(png);
-            Ok(())
-        }
-    })
-    .map_err(lost)?;
+    let message = exchange(&mut stream, request, remaining, part).map_err(lost)?;
     let mut result = finish(message)?;
-    if let Some(captures) = captures {
-        result["dir"] = json!(captures.dir);
-        result["frames"] = json!(captures.frames);
-    }
     if let Some(process) = process {
         drop(stream);
         process.wait_gone(run, deadline, &mut result)?;
     }
-    Ok((result, images))
+    Ok(result)
 }
 
 /// The game process, held by a descriptor so that a reused process ID cannot be mistaken for it.

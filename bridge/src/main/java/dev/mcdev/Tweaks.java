@@ -72,11 +72,9 @@ public final class Tweaks {
 	}
 
 	private static JsonPrimitive primitive(Object value) {
-		return switch (value) {
-			case Boolean b -> new JsonPrimitive(b);
-			case Number n -> new JsonPrimitive(n);
-			default -> new JsonPrimitive(value.toString());
-		};
+		if (value instanceof Boolean flag) return new JsonPrimitive(flag);
+		if (value instanceof Number number) return new JsonPrimitive(number);
+		return new JsonPrimitive(value.toString());
 	}
 
 	@SuppressWarnings("unchecked")

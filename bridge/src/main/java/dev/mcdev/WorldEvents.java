@@ -17,7 +17,7 @@ public final class WorldEvents {
 	}
 
 	private static void add(String kind, ServerLevel level, JsonObject detail) {
-		detail.addProperty("dimension", level.dimension().identifier().toString());
+		detail.addProperty("dimension", Mc.id(level.dimension()).toString());
 		Bridge.EVENTS.add(kind, "server", level.getGameTime(), detail);
 	}
 
@@ -43,7 +43,7 @@ public final class WorldEvents {
 		describe(out, "taken", taken);
 		out.addProperty("count", count);
 		// The stack is already empty when all of it was taken, and an empty stack claims to be air.
-		if (taken instanceof ItemEntity item && item.getItem().item != null) out.addProperty("item", BuiltInRegistries.ITEM.getKey(item.getItem().item.value()).toString());
+		if (taken instanceof ItemEntity item) out.addProperty("item", Mc.originalItem(item.getItem()));
 		add("pickup", level, out);
 	}
 

@@ -9,7 +9,10 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
 @Mixin(Screen.class)
 abstract class ScreenMixin {
+	//? if >=1.21.11 {
 	@Inject(method = {"init(II)V", "rebuildWidgets", "resize", "clearWidgets"}, at = @At("RETURN"))
+	//?} else
+	/*@Inject(method = {"init(Lnet/minecraft/client/Minecraft;II)V", "rebuildWidgets", "resize", "clearWidgets"}, at = @At("RETURN"))*/
 	private void mcdev$laidOut(CallbackInfo info) {
 		Screens.changed();
 	}

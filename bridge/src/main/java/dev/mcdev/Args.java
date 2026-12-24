@@ -1,6 +1,8 @@
 package dev.mcdev;
 
+import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 
@@ -113,7 +115,21 @@ public final class Args {
 	}
 
 	public BlockPos pos(String key) {
-		JsonArray array = this.array(key, 3);
+		return pos(key, this.array(key, 3));
+	}
+
+	public List<BlockPos> positions(String key, int max) {
+		JsonElement value = this.require(key);
+		if (!value.isJsonArray() || value.getAsJsonArray().size() > max) throw Failure.badRequest(key + " must be a list of at most " + max + " positions");
+		List<BlockPos> out = new ArrayList<>();
+		for (JsonElement element : value.getAsJsonArray()) {
+			if (!element.isJsonArray() || element.getAsJsonArray().size() != 3) throw Failure.badRequest(key + " must hold positions of 3 numbers");
+			out.add(pos(key, element.getAsJsonArray()));
+		}
+		return out;
+	}
+
+	private static BlockPos pos(String key, JsonArray array) {
 		return new BlockPos(
 				whole(key, array.get(0), -HORIZONTAL_LIMIT, HORIZONTAL_LIMIT),
 				whole(key, array.get(1), -20_000, 20_000),

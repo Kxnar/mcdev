@@ -13,39 +13,35 @@ import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonPrimitive;
-import com.mojang.serialization.DynamicOps;
-import com.mojang.serialization.JsonOps;
 import net.minecraft.commands.arguments.blocks.BlockStateParser;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Holder;
 import net.minecraft.core.Registry;
 import net.minecraft.core.RegistryAccess;
-import net.minecraft.core.component.TypedDataComponent;
 import net.minecraft.core.registries.BuiltInRegistries;
-import net.minecraft.core.registries.Registries;
-import net.minecraft.nbt.CompoundTag;
 import net.minecraft.resources.Identifier;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
-import net.minecraft.tags.TagKey;
-import net.minecraft.util.ProblemReporter;
 import net.minecraft.world.Container;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.ItemStack;
-import net.minecraft.world.item.crafting.Recipe;
+import net.minecraft.world.level.GameType;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.LightLayer;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.entity.HopperBlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.LevelChunk;
-import net.minecraft.world.level.storage.TagValueOutput;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
+//? if >=1.20.5 {
+import com.mojang.serialization.DynamicOps;
+import net.minecraft.core.component.TypedDataComponent;
+//?}
 
 /** Turns live game objects into JSON. Everything here runs on the thread that owns the object. */
 public final class Reads {
@@ -56,10 +52,6 @@ public final class Reads {
 
 	public static boolean isLoaded(Level level, BlockPos pos) {
 		return level.getChunkSource().getChunkNow(pos.getX() >> 4, pos.getZ() >> 4) != null;
-	}
-
-	public static DynamicOps<JsonElement> ops(RegistryAccess registries) {
-		return registries.createSerializationContext(JsonOps.INSTANCE);
 	}
 
 	public static JsonArray pos(BlockPos pos) {
@@ -83,7 +75,7 @@ public final class Reads {
 		JsonObject out = new JsonObject();
 		out.addProperty("side", level.isClientSide() ? "client" : "server");
 		out.addProperty("tick", level.getGameTime());
-		out.addProperty("dimension", level.dimension().identifier().toString());
+		out.addProperty("dimension", Mc.id(level.dimension()).toString());
 		return out;
 	}
 
@@ -101,7 +93,7 @@ public final class Reads {
 
 	public static JsonElement item(RegistryAccess registries, ItemStack stack) {
 		if (stack.isEmpty()) return com.google.gson.JsonNull.INSTANCE;
-		return ItemStack.CODEC.encodeStart(ops(registries), stack).result().orElseGet(() -> {
+		return ItemStack.CODEC.encodeStart(Mc.ops(registries), stack).result().orElseGet(() -> {
 			JsonObject out = new JsonObject();
 			out.addProperty("id", BuiltInRegistries.ITEM.getKey(stack.getItem()).toString());
 			out.addProperty("count", stack.getCount());
@@ -136,9 +128,9 @@ public final class Reads {
 
 	public static JsonObject playerInventory(Player player) {
 		JsonObject out = observed(player.level());
-		out.addProperty("selected_slot", player.getInventory().getSelectedSlot());
+		out.addProperty("selected_slot", Mc.selectedSlot(player));
 		out.addProperty("size", player.getInventory().getContainerSize());
-		out.add("items", items(player.registryAccess(), player.getInventory()));
+		out.add("items", items(player.level().registryAccess(), player.getInventory()));
 		return out;
 	}
 
@@ -157,7 +149,7 @@ public final class Reads {
 			out.addProperty("health", living.getHealth());
 			out.addProperty("max_health", living.getMaxHealth());
 		}
-		if (entity instanceof ItemEntity item) out.add("item", item(entity.registryAccess(), item.getItem()));
+		if (entity instanceof ItemEntity item) out.add("item", item(entity.level().registryAccess(), item.getItem()));
 		return out;
 	}
 
@@ -177,10 +169,11 @@ public final class Reads {
 		out.addProperty("experience_level", player.experienceLevel);
 		out.addProperty("sneaking", player.isShiftKeyDown());
 		out.addProperty("sprinting", player.isSprinting());
-		if (player.gameMode() != null) out.addProperty("game_mode", player.gameMode().getSerializedName());
-		out.addProperty("selected_slot", player.getInventory().getSelectedSlot());
-		out.add("main_hand", item(player.registryAccess(), player.getMainHandItem()));
-		out.add("off_hand", item(player.registryAccess(), player.getOffhandItem()));
+		GameType mode = Mc.gameMode(player);
+		if (mode != null) out.addProperty("game_mode", mode.getSerializedName());
+		out.addProperty("selected_slot", Mc.selectedSlot(player));
+		out.add("main_hand", item(player.level().registryAccess(), player.getMainHandItem()));
+		out.add("off_hand", item(player.level().registryAccess(), player.getOffhandItem()));
 		return out;
 	}
 
@@ -223,20 +216,21 @@ public final class Reads {
 		LevelChunk chunk = level.getChunkSource().getChunkNow(pos.getX() >> 4, pos.getZ() >> 4);
 		JsonObject out = observed(level);
 		out.add("pos", pos(pos));
-		out.addProperty("biome", level.getBiome(pos).unwrapKey().map(key -> key.identifier().toString()).orElse("unregistered"));
+		out.addProperty("biome", level.getBiome(pos).unwrapKey().map(key -> Mc.id(key).toString()).orElse("unregistered"));
 		out.addProperty("block_light", level.getBrightness(LightLayer.BLOCK, pos));
 		out.addProperty("sky_light", level.getBrightness(LightLayer.SKY, pos));
 		out.addProperty("sees_sky", level.canSeeSky(pos));
 		out.addProperty("raining", level.isRaining());
 		out.addProperty("thundering", level.isThundering());
-		out.addProperty("precipitation_here", level.precipitationAt(pos).getSerializedName());
+		out.addProperty("precipitation_here", Mc.precipitation(level, pos));
 		out.addProperty("redstone_power", level.getBestNeighborSignal(pos));
 		out.addProperty("chunk", chunk.getFullStatus().name().toLowerCase(Locale.ROOT));
 		return out;
 	}
 
 	public static JsonObject region(ServerLevel level, BlockPos a, BlockPos b) {
-		BlockPos from = BlockPos.min(a, b), to = BlockPos.max(a, b);
+		BlockPos from = new BlockPos(Math.min(a.getX(), b.getX()), Math.min(a.getY(), b.getY()), Math.min(a.getZ(), b.getZ()));
+		BlockPos to = new BlockPos(Math.max(a.getX(), b.getX()), Math.max(a.getY(), b.getY()), Math.max(a.getZ(), b.getZ()));
 		long volume = (to.getX() - from.getX() + 1L) * (to.getY() - from.getY() + 1L) * (to.getZ() - from.getZ() + 1L);
 		if (volume > REGION_LIMIT) throw Failure.badRequest("region has " + volume + " blocks, the limit is " + REGION_LIMIT);
 		Map<BlockState, Integer> palette = new LinkedHashMap<>();
@@ -282,18 +276,15 @@ public final class Reads {
 		if (entity == null) throw new Failure("not_found", "no block entity at " + pos.toShortString());
 		JsonObject out = observed(level);
 		out.add("pos", pos(pos));
-		out.addProperty("nbt", entity.saveWithFullMetadata(level.registryAccess()).toString());
+		out.addProperty("nbt", Mc.nbt(entity, level.registryAccess()).toString());
 		return out;
 	}
 
 	public static JsonObject entityNbt(Entity entity) {
-		TagValueOutput output = TagValueOutput.createWithContext(ProblemReporter.DISCARDING, entity.registryAccess());
-		entity.saveWithoutId(output);
-		CompoundTag tag = output.buildResult();
 		JsonObject out = observed(entity.level());
 		out.addProperty("uuid", entity.getStringUUID());
 		out.addProperty("type", BuiltInRegistries.ENTITY_TYPE.getKey(entity.getType()).toString());
-		out.addProperty("nbt", tag.toString());
+		out.addProperty("nbt", Mc.nbt(entity).toString());
 		return out;
 	}
 
@@ -302,21 +293,26 @@ public final class Reads {
 		JsonObject out = observed(level);
 		out.add("item", stack.isEmpty() ? com.google.gson.JsonNull.INSTANCE : new JsonPrimitive(BuiltInRegistries.ITEM.getKey(stack.getItem()).toString()));
 		out.addProperty("count", stack.getCount());
+		//? if >=1.20.5 {
 		JsonObject components = new JsonObject();
 		JsonArray unavailable = new JsonArray();
-		DynamicOps<JsonElement> ops = ops(level.registryAccess());
+		DynamicOps<JsonElement> ops = Mc.ops(level.registryAccess());
 		for (TypedDataComponent<?> component : stack.getComponents()) {
 			String id = BuiltInRegistries.DATA_COMPONENT_TYPE.getKey(component.type()).toString();
 			component.encodeValue(ops).result().ifPresentOrElse(value -> components.add(id, value), () -> unavailable.add(id));
 		}
 		out.add("components", components);
 		if (!unavailable.isEmpty()) out.add("unavailable", unavailable);
+		//?} else {
+		/*// Items had one NBT tag before they had components.
+		if (stack.getTag() != null) out.addProperty("nbt", stack.getTag().toString());
+		*///?}
 		return out;
 	}
 
 	private static Registry<?> findRegistry(RegistryAccess registries, String name) {
 		ResourceKey<Registry<Object>> key = ResourceKey.createRegistryKey(Args.parseId("registry", name));
-		return registries.lookup(key).orElseThrow(() -> new Failure("not_found", "no registry " + name));
+		return Mc.registry(registries, key).orElseThrow(() -> new Failure("not_found", "no registry " + name));
 	}
 
 	public static JsonObject registry(ServerLevel level, Args args) {
@@ -326,10 +322,10 @@ public final class Reads {
 	private static <T> JsonObject registry(ServerLevel level, Registry<T> registry, Args args) {
 		JsonObject out = new JsonObject();
 		out.addProperty("side", "server");
-		out.addProperty("registry", registry.key().identifier().toString());
+		out.addProperty("registry", Mc.id(registry.key()).toString());
 		if (args.has("id")) {
 			Identifier id = args.id("id");
-			Holder.Reference<T> holder = registry.get(id).orElseThrow(() -> new Failure("not_found", id + " is not in " + registry.key().identifier()));
+			Holder.Reference<T> holder = Mc.holder(registry, id).orElseThrow(() -> new Failure("not_found", id + " is not in " + Mc.id(registry.key())));
 			out.addProperty("id", id.toString());
 			out.addProperty("raw_id", registry.getId(holder.value()));
 			JsonArray tags = new JsonArray();
@@ -357,28 +353,17 @@ public final class Reads {
 
 	private static <T> JsonObject tag(Registry<T> registry, Args args) {
 		Identifier id = args.id("id");
-		var holders = registry.get(TagKey.create(registry.key(), id)).orElseThrow(() -> new Failure("not_found", "no tag " + id + " in " + registry.key().identifier()));
+		var holders = Mc.tag(registry, id).orElseThrow(() -> new Failure("not_found", "no tag " + id + " in " + Mc.id(registry.key())));
 		JsonObject out = new JsonObject();
 		out.addProperty("side", "server");
-		out.addProperty("registry", registry.key().identifier().toString());
+		out.addProperty("registry", Mc.id(registry.key()).toString());
 		out.addProperty("tag", id.toString());
-		list(out, "ids", holders.stream().map(holder -> holder.unwrapKey().map(key -> key.identifier().toString()).orElse("unregistered")).sorted().toList(), args.integer("limit", 1, 100_000, 1000));
+		list(out, "ids", holders.stream().map(holder -> holder.unwrapKey().map(key -> Mc.id(key).toString()).orElse("unregistered")).sorted().toList(), args.integer("limit", 1, 100_000, 1000));
 		return out;
 	}
 
-	public static JsonElement recipeJson(ServerLevel level, Identifier id) {
-		ResourceKey<Recipe<?>> key = ResourceKey.create(Registries.RECIPE, id);
-		return level.getServer().getRecipeManager().byKey(key)
-				.map(holder -> encodeRecipe(level.registryAccess(), holder.value()))
-				.orElse(null);
-	}
-
-	public static JsonElement encodeRecipe(RegistryAccess registries, Recipe<?> recipe) {
-		return Recipe.DIRECT_CODEC.encodeStart(ops(registries), recipe).getOrThrow(message -> new Failure("unavailable", "this recipe cannot be written as JSON: " + message));
-	}
-
 	public static JsonObject recipe(ServerLevel level, Identifier id) {
-		JsonElement recipe = recipeJson(level, id);
+		JsonElement recipe = Mc.recipe(level, id);
 		if (recipe == null) throw new Failure("not_found", "no loaded recipe " + id);
 		JsonObject out = new JsonObject();
 		out.addProperty("side", "server");
@@ -392,7 +377,7 @@ public final class Reads {
 		out.addProperty("name", player.getName().getString());
 		out.addProperty("uuid", player.getStringUUID());
 		out.add("pos", vec(player.position()));
-		out.addProperty("dimension", player.level().dimension().identifier().toString());
+		out.addProperty("dimension", Mc.id(player.level().dimension()).toString());
 		return out;
 	}
 }

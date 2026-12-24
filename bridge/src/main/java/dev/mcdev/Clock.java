@@ -4,7 +4,6 @@ import java.util.concurrent.atomic.AtomicReference;
 
 import com.google.gson.JsonObject;
 import net.minecraft.server.MinecraftServer;
-import net.minecraft.server.ServerTickRateManager;
 
 /** Simulation time, through the game's own tick manager. A tick here is one that advanced the world. */
 final class Clock {
@@ -16,24 +15,24 @@ final class Clock {
 	private static JsonObject status(MinecraftServer server) {
 		JsonObject out = new JsonObject();
 		out.addProperty("tick", World.tick(server));
-		out.addProperty("frozen", server.tickRateManager().isFrozen());
+		out.addProperty("frozen", Mc.ticks(server).isFrozen());
 		return out;
 	}
 
 	private static void requireRunningLoop(MinecraftServer server) {
-		if (server.isPaused()) throw new Failure("game_paused", "the pause menu is open, so no ticks run. Close it first");
+		if (Mc.paused(server)) throw new Failure("game_paused", "the pause menu is open, so no ticks run. Close it first");
 	}
 
 	static JsonObject pause(Call call) {
 		return Router.exclusively(ACTIVE, call, () -> {
 			World.THREAD.run(call, () -> {
-				World.server().tickRateManager().setFrozen(true);
+				Mc.ticks(World.server()).setFrozen(true);
 				return true;
 			});
 			// The freeze takes effect at the next pass. Return once ticks have really stopped.
 			return World.THREAD.await(call, () -> "the world did not stop ticking", () -> {
 				MinecraftServer server = World.server();
-				return server.isPaused() || !server.tickRateManager().runsNormally() ? status(server) : null;
+				return Mc.paused(server) || !Mc.ticks(server).runsNormally() ? status(server) : null;
 			});
 		});
 	}
@@ -41,8 +40,9 @@ final class Clock {
 	static JsonObject resume(Call call) {
 		return Router.exclusively(ACTIVE, call, () -> World.THREAD.run(call, () -> {
 			MinecraftServer server = World.server();
-			server.tickRateManager().stopStepping();
-			server.tickRateManager().setFrozen(false);
+			Mc.ticks(server).stopStepping();
+			Randomness.align(server);
+			Mc.ticks(server).setFrozen(false);
 			return status(server);
 		}));
 	}
@@ -53,16 +53,17 @@ final class Clock {
 			long before = World.THREAD.run(call, () -> {
 				MinecraftServer server = World.server();
 				requireRunningLoop(server);
-				ServerTickRateManager ticks = server.tickRateManager();
+				var ticks = Mc.ticks(server);
 				if (!ticks.isFrozen() || ticks.runsNormally()) throw new Failure("not_paused", "step needs a paused simulation, run pause first");
 				long now = World.tick(server);
+				Randomness.align(server);
 				if (!ticks.stepGameIfPaused(count)) throw new Failure("unsupported", "the game refused to step");
 				return now;
 			});
 			try {
 				return World.THREAD.await(call, () -> "the steps did not finish in time and were stopped", () -> {
 					MinecraftServer server = World.server();
-					ServerTickRateManager ticks = server.tickRateManager();
+					var ticks = Mc.ticks(server);
 					// The loop pass after the last step runs nothing. Reaching it proves the world stopped by itself.
 					if (ticks.isSteppingForward() || ticks.runsNormally()) return null;
 					long ran = World.tick(server) - before;
@@ -74,7 +75,7 @@ final class Clock {
 				});
 			} catch (Failure e) {
 				World.THREAD.cleanUp(() -> {
-					if (World.loaded()) World.server().tickRateManager().stopStepping();
+					if (World.loaded()) Mc.ticks(World.server()).stopStepping();
 				});
 				throw e;
 			}
@@ -89,7 +90,7 @@ final class Clock {
 			// Always on the server thread, so the rate is back before any later tick.
 			Runnable restore = () -> {
 				if (previous[0] < 0 || !World.loaded()) return;
-				World.server().tickRateManager().setTickRate(previous[0]);
+				Mc.ticks(World.server()).setTickRate(previous[0]);
 				previous[0] = -1;
 			};
 			long started = System.nanoTime();
@@ -97,7 +98,7 @@ final class Clock {
 				long before = World.THREAD.run(call, () -> {
 					MinecraftServer server = World.server();
 					requireRunningLoop(server);
-					ServerTickRateManager ticks = server.tickRateManager();
+					var ticks = Mc.ticks(server);
 					if (ticks.isFrozen()) throw new Failure("paused", "the simulation is paused, run resume first or use step");
 					if (ticks.isSprinting()) throw new Failure("busy", "a tick sprint is already running");
 					previous[0] = ticks.tickrate();

@@ -1,0 +1,4 @@
+{
+	"near": { "subtitle": "fixture.near", "sounds": [{ "name": "minecraft:random/orb", "attenuation_distance": 4 }] },
+	"broken": { "sounds": ["fixture:missing"] }
+}
