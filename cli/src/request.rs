@@ -42,6 +42,7 @@ names!(WaitFor { Ready, Screen, Block, Event, Sound, Pause, Step, Resume, TickRa
 names!(ShotAction { Shot, Capture, Orbit, Pose, CameraReset, Hitboxes, ChunkBorders, Highlight, ClearHighlights });
 names!(RecordAction { Record, Start, Stop });
 names!(TraceAction { Start, Stop });
+names!(LaunchAction { Start, Status, Stop, Select });
 names!(Stage { Final, World, Ui });
 names!(ReloadAction { Assets, Data, Java, TweakList, TweakSet, TweakReset });
 /// Least severe first.
@@ -277,6 +278,16 @@ args!(Reload {
     value: Value,
 });
 
+args!(Launching {
+    /// start launches the project's client headlessly and returns at once, then use mc_wait ready. Starting a run
+    /// again that this server already started only reports it. status tells how far a run is and why a launch failed.
+    /// stop saves and ends a game that this server started. select makes the other tools use a run that is already there.
+    action: LaunchAction,
+    /// Run with a test world of its own: 1 to 24 letters, digits, - or _. By default the one in use. start and select
+    /// make it the one that all other tools use.
+    name: String,
+});
+
 #[derive(Clone, Debug)]
 pub enum Request {
     State(State),
@@ -305,6 +316,7 @@ pub fn tools() -> Vec<(&'static str, &'static str, Value)> {
         value
     }
     vec![
+        ("mc_run", "Start this project's own Minecraft client without a window, check on its startup, or stop it. Games started here also stop when this server ends. Others are left alone.", schema::<Launching>()),
         ("mc_state", "Read the running game: readiness, player, blocks, inventories, entities, registries, tags, recipes, resources, sounds, frame and tick times, recent events and logs.", schema::<State>()),
         ("mc_tree", "List the open screen: menu type, slots, widgets, labels, bounds and the revision that screen actions need. Mods can also name what they draw themselves, on a screen or the HUD, as parts. Other custom drawing is only visible in mc_screenshot.", schema::<Tree>()),
         ("mc_act", "Give the player real input: look, move, use, attack, place, interact, dig, keys, and mouse actions on the open screen. Returns once input is dispatched; inspect the effect separately.", schema::<Act>()),

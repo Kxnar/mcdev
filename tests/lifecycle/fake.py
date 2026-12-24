@@ -1,0 +1,261 @@
+#!/usr/bin/env python3
+"""Checks who may start and stop what, over real stdio MCP but with stand-ins for Gradle and Minecraft.
+
+Needs only a built mcdev (MCDEV, by default dist/bin/mcdev). Every check has its own project and runs at the
+same time as the others. Takes under half a minute. Names select checks.
+"""
+import hashlib, json, os, shutil, signal, subprocess, sys, tempfile, time, traceback
+from concurrent.futures import ThreadPoolExecutor
+
+from mcp import HERE, Server
+
+CHECKS = []
+
+
+def check(body):
+    CHECKS.append(body)
+    return body
+
+
+def until(done, what, seconds=30):
+    end = time.monotonic() + seconds
+    while not (value := done()):
+        assert time.monotonic() < end, f"timed out: {what}"
+        time.sleep(0.05)
+    return value
+
+
+def alive(pid):
+    try:
+        return open(f"/proc/{pid}/stat").read().rsplit(")", 1)[1].split()[0] != "Z"
+    except FileNotFoundError:
+        return False
+
+
+class Project:
+    def __init__(self, base, mode):
+        self.root = os.path.join(base, "project")
+        os.mkdir(self.root)
+        shutil.copy(os.path.join(HERE, "fake_gradlew"), os.path.join(self.root, "gradlew"))
+        os.chmod(os.path.join(self.root, "gradlew"), 0o755)
+        open(os.path.join(self.root, "settings.gradle"), "w").close()
+        open(os.path.join(base, "dev.gradle"), "w").close()
+        self.mode(mode)
+        self.env = {"MCDEV_HOME": base, "MCDEV_DIR": os.path.join(base, "d"), "MCDEV_RUN": "default", "MCDEV_PROJECT": self.root, "FAKE_GAME": os.path.join(HERE, "fake_game.py"), "DISPLAY": ":99", "WAYLAND_DISPLAY": "none"}
+
+    def mode(self, mode):
+        with open(os.path.join(self.root, "mode"), "w") as file:
+            file.write(mode)
+
+    def server(self):
+        return Server(self.root, **self.env)
+
+    def run(self, name):
+        digest = hashlib.sha256(f"{self.root}\0{name}".encode()).hexdigest()[:12]
+        return os.path.join(self.env["MCDEV_DIR"], "runs", f"{name}-{digest}")
+
+    def launches(self):
+        path = os.path.join(self.root, "started")
+        return [json.loads(line) for line in open(path)] if os.path.exists(path) else []
+
+    def processes(self):
+        """Every process of this project except its MCP servers and this script."""
+        found = []
+        for pid in filter(str.isdigit, os.listdir("/proc")):
+            try:
+                ours = f"MCDEV_DIR={self.env['MCDEV_DIR']}".encode() in open(f"/proc/{pid}/environ", "rb").read().split(b"\0")
+                command = open(f"/proc/{pid}/cmdline", "rb").read().split(b"\0")
+            except OSError:
+                continue
+            if ours and b"mcp" not in command and alive(pid):
+                found.append(int(pid))
+        return found
+
+    def gone(self):
+        until(lambda: not self.processes(), "processes are left")
+
+
+@check
+def a_launch_is_ready_and_stops(project):
+    server = project.server()
+    began = server.call("mc_run", action="start", name="one")
+    assert began["started"] and began["owner"] == "this_server" and began["run"] == "one", began
+    assert server.call("mc_wait", **{"for": "ready"})["ready"]
+    assert server.call("mc_run", action="status")["state"] == "ready"
+    game = server.call("mc_state")["pid"]
+    again = server.call("mc_run", action="start", name="one")
+    assert not again["started"] and again["state"] == "ready" and server.call("mc_state")["pid"] == game
+    ended = server.call("mc_run", action="stop")
+    assert ended["state"] == "stopped" and ended["game"]["saved"] and ended["exit_code"] == 0 and "forced" not in ended, ended
+    assert not alive(game) and not project.processes()
+    server.refused("not_running", "mc_run", action="stop")
+    assert server.call("mc_run", action="start")["run"] == "one"
+    server.call("mc_wait", **{"for": "ready"})
+    server.call("mc_run", action="stop")
+    launches = project.launches()
+    assert len(launches) == 2
+    for launch in launches:
+        assert launch["args"] == ["--no-daemon", "--no-configuration-cache", "--console=plain", "-I", os.path.join(project.env["MCDEV_HOME"], "dev.gradle"), "runClient"], launch
+        assert launch["env"] == {"MCDEV_RUN": "one", "MCDEV_HEADLESS": "1"} and launch["cwd"] == project.root, launch
+
+
+@check
+def nothing_can_be_added_to_the_command(project):
+    server = project.server()
+    for extra in ("args", "task", "jvm_args", "env", "command"):
+        server.refused("bad_request", "mc_run", action="start", **{extra: "x"})
+    for name in ("../x", "a b", "", "x" * 25):
+        server.refused("bad_run", "mc_run", action="start", name=name)
+    server.refused("bad_request", "mc_run")
+    assert not project.launches()
+
+
+@check
+def a_failed_build_is_told_at_once(project):
+    project.mode("fail")
+    server = project.server()
+    server.call("mc_run", action="start")
+    begun = time.monotonic()
+    error = server.refused("startup_failed", "mc_wait", **{"for": "ready"})
+    assert time.monotonic() - begun < 10
+    assert error.detail["exit_code"] == 1 and "BUILD FAILED" in error.detail["output"], error
+    assert server.call("mc_run", action="status")["state"] == "failed"
+    project.mode("game")
+    assert server.call("mc_run", action="start")["started"]
+    assert server.call("mc_wait", **{"for": "ready"})["ready"]
+    server.call("mc_run", action="stop")
+
+
+@check
+def a_crash_before_ready_is_told(project):
+    project.mode("crash")
+    server = project.server()
+    server.call("mc_run", action="start")
+    assert server.refused("startup_failed", "mc_wait", **{"for": "ready"}).detail["exit_code"] == 3
+
+
+@check
+def two_servers_do_not_share_a_launch(project):
+    project.mode("slow")
+    first, second = project.server(), project.server()
+    with ThreadPoolExecutor() as pool:
+        starts = list(pool.map(lambda _: first.call("mc_run", action="start", name="one"), range(4)))
+    assert sorted(s["started"] for s in starts) == [False, False, False, True]
+    until(project.launches, "Gradle starts")
+    assert starts[0]["state"] == "building"
+    error = first.refused("timeout", "mc_wait", **{"for": "ready", "timeout_ms": 300})
+    assert error.detail["state"] == "building"
+    second.refused("already_running", "mc_run", action="start", name="one")
+    assert second.call("mc_run", action="status", name="one")["owner"] == "another_server"
+    second.refused("not_owner", "mc_run", action="stop", name="one")
+    second.call("mc_run", action="start", name="two")
+    until(lambda: len(project.launches()) == 2, "the second launch starts")
+    second.disconnect()
+    until(lambda: len(project.processes()) == 2, "only the other launch ends")
+    assert first.call("mc_run", action="status")["state"] == "building"
+    assert first.call("mc_run", action="stop")["state"] == "stopped"
+    project.gone()
+    assert len(project.launches()) == 2
+
+
+@check
+def disconnecting_saves_and_stops(project):
+    server = project.server()
+    server.call("mc_run", action="start", name="one")
+    server.call("mc_wait", **{"for": "ready"})
+    server.disconnect()
+    project.gone()
+    assert os.path.exists(os.path.join(project.run("one"), "saved"))
+
+
+@check
+def killing_the_server_saves_and_stops(project):
+    server = project.server()
+    server.call("mc_run", action="start", name="one")
+    server.call("mc_wait", **{"for": "ready"})
+    server.kill()
+    project.gone()
+    assert os.path.exists(os.path.join(project.run("one"), "saved"))
+
+
+@check
+def killing_the_worker_ends_the_launch(project):
+    server = project.server()
+    server.call("mc_run", action="start", name="one")
+    server.call("mc_wait", **{"for": "ready"})
+    worker = [p for p in project.processes() if b"launch-worker" in open(f"/proc/{p}/cmdline", "rb").read()]
+    assert len(worker) == 1
+    os.kill(worker[0], signal.SIGKILL)
+    project.gone()
+    until(lambda: server.call("mc_run", action="status")["state"] == "failed", "the server notices")
+
+
+@check
+def a_game_started_elsewhere_is_left_alone(project):
+    server = project.server()
+    os.makedirs(project.env["MCDEV_DIR"], mode=0o700)
+    os.mkdir(os.path.join(project.env["MCDEV_DIR"], "runs"), 0o700)
+    game = subprocess.Popen([sys.executable, os.path.join(HERE, "fake_game.py"), project.run("theirs"), "game"], env={**os.environ, "MCDEV_DIR": project.env["MCDEV_DIR"]})
+    try:
+        until(lambda: os.path.exists(os.path.join(project.run("theirs"), "sock")), "the game listens")
+        server.refused("already_running", "mc_run", action="start", name="theirs")
+        # A refused start does not change which run is used.
+        server.refused("not_running", "mc_state")
+        status = server.call("mc_run", action="select", name="theirs")
+        assert (status["owner"], status["state"]) == ("external", "ready"), status
+        assert server.call("mc_state")["pid"] == game.pid
+        assert server.call("mc_wait", **{"for": "ready"})["ready"]
+        server.refused("not_owner", "mc_run", action="stop")
+        server.disconnect()
+        time.sleep(1)
+        assert game.poll() is None and not os.path.exists(os.path.join(project.run("theirs"), "saved"))
+    finally:
+        game.kill()
+        game.wait()
+
+
+@check
+def a_game_that_does_not_stop_is_killed(project):
+    project.mode("hung")
+    server = project.server()
+    server.call("mc_run", action="start")
+    server.call("mc_wait", **{"for": "ready"})
+    server.refused("timeout", "mc_run", action="stop", timeout_ms=300)
+    server.refused("stopping", "mc_run", action="start")
+    ended = server.call("mc_run", action="stop")
+    assert ended["state"] == "stopped" and ended["forced"] and ended["stop_error"]["code"] == "connection_lost", ended
+    assert not project.processes()
+
+
+@check
+def stopping_from_the_game_ends_the_launch(project):
+    server = project.server()
+    server.call("mc_run", action="start")
+    server.call("mc_wait", **{"for": "ready"})
+    assert server.call("mc_world", action="stop")["exited"]
+    until(lambda: server.call("mc_run", action="status")["state"] == "exited", "the launch ends")
+    project.gone()
+
+
+def perform(body):
+    base = tempfile.mkdtemp(prefix="mcdev-lc-", dir=os.path.expanduser("~/.cache"))
+    project = Project(base, "game")
+    try:
+        body(project)
+        return None
+    except Exception:
+        return traceback.format_exc()
+    finally:
+        for pid in project.processes():
+            os.kill(pid, signal.SIGKILL)
+        shutil.rmtree(base, ignore_errors=True)
+
+
+wanted = [c for c in CHECKS if len(sys.argv) < 2 or any(n in c.__name__ for n in sys.argv[1:])]
+with ThreadPoolExecutor(len(wanted)) as pool:
+    results = list(pool.map(perform, wanted))
+for body, error in zip(wanted, results):
+    print("ok    " if error is None else "FAILED", body.__name__)
+    if error:
+        print(error)
+sys.exit(any(results))

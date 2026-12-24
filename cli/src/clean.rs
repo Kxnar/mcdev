@@ -1,12 +1,11 @@
 //! Finds and removes what using mcdev left in a project.
 
 use crate::link::Error;
-use crate::run::Run;
+use crate::run::{Run, lock_holder};
 use serde_json::{Value, json};
 use std::fs;
 use std::io;
 use std::ops::Range;
-use std::os::fd::AsRawFd;
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -218,20 +217,19 @@ fn plan(root: &Path) -> Result<Plan, Error> {
     Ok(plan)
 }
 
-/// Whether a game holds the run's lock. Java locks with fcntl, which flock would not notice.
+/// Whether a game holds the run's lock, or mc_run is about to start one.
 fn in_use(dir: &Path) -> Result<bool, Error> {
-    let path = dir.join("lock");
-    let file = match fs::OpenOptions::new().read(true).write(true).open(&path) {
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
-        other => other.map_err(failed(&path))?,
-    };
-    let mut lock: libc::flock = unsafe { std::mem::zeroed() };
-    lock.l_type = libc::F_WRLCK as _;
-    lock.l_whence = libc::SEEK_SET as _;
-    if unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETLK, &mut lock) } != 0 {
-        return Err(failed(&path)(io::Error::last_os_error()));
+    for name in ["lock", "launch.lock"] {
+        let path = dir.join(name);
+        // An unreadable lock must not pass for a free one.
+        match fs::OpenOptions::new().read(true).write(true).open(&path) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(failed(&path)(e)),
+            Ok(_) if lock_holder(&path).is_some() => return Ok(true),
+            Ok(_) => {}
+        }
     }
-    Ok(lock.l_type != libc::F_UNLCK as libc::c_short)
+    Ok(false)
 }
 
 fn apply(root: &Path, base: &Path, plan: &Plan) -> Result<Option<PathBuf>, Error> {

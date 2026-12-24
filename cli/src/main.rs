@@ -2,6 +2,7 @@
 
 mod clean;
 mod image;
+mod lifecycle;
 mod link;
 mod logs;
 mod mcp;
@@ -394,6 +395,8 @@ enum Verb {
     },
     #[command(hide = true)]
     RecordWorker { record: String },
+    #[command(hide = true)]
+    LaunchWorker { script: PathBuf },
     /// Put evenly spaced frames of a recording or capture directory into one picture
     Sheet {
         input: PathBuf,
@@ -976,7 +979,7 @@ fn to_request(verb: Verb) -> Result<Request, Error> {
             let value = value.map(|v| serde_json::from_str(&v).ok().filter(|v: &Value| v.is_number() || v.is_boolean()).unwrap_or(json!(v)));
             reload(ReloadAction::TweakSet, id, value)
         }
-        Verb::Mcp | Verb::RecordWorker { .. } | Verb::Sheet { .. } | Verb::Diff { .. } | Verb::Test { .. } | Verb::Watch | Verb::Clean { .. } => return Err(usage("this command sends no request")),
+        Verb::Mcp | Verb::RecordWorker { .. } | Verb::LaunchWorker { .. } | Verb::Sheet { .. } | Verb::Diff { .. } | Verb::Test { .. } | Verb::Watch | Verb::Clean { .. } => return Err(usage("this command sends no request")),
     })
 }
 
@@ -1034,6 +1037,7 @@ pub fn run_verb(run: &Run, cli: Cli) -> Result<Output, Error> {
     let show = |line: &Value| print(line);
     match &cli.verb {
         Verb::RecordWorker { record } => return video::work(run, record).map(|()| Output::None),
+        Verb::LaunchWorker { script } => return lifecycle::work(run, script).map(|()| Output::None),
         Verb::Sheet { input, out, tiles: (columns, rows), width } => return video::sheet(input, out, *columns, *rows, *width).map(Output::Json),
         Verb::Diff { a, b, out, threshold } => return image::diff(a, b, out.as_deref(), *threshold).map(Output::Json),
         Verb::Watch => return watch::watch(run, show).map(|()| Output::None),

@@ -1,8 +1,8 @@
 //! The same requests over the Model Context Protocol on stdio. Starts without a game.
 
 use crate::link::{Cancel, Error, Images};
+use crate::lifecycle::Launches;
 use crate::request::{Request, tools};
-use crate::run::Run;
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::io::{self, BufRead, Write};
@@ -10,13 +10,14 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 
 const VERSIONS: [&str; 4] = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
-const INSTRUCTIONS: &str = "Drives the Minecraft client or server started from this Fabric checkout with \
-`MCDEV_HEADLESS=1 ./gradlew -I \"$MCDEV_HOME/dev.gradle\" runClient` (or runServer). MCDEV_HEADLESS=1 opens no window and plays no \
-sound, and everything still works. Leave it out if the user wants to watch. Leave that task running and call mc_wait \
-{\"for\":\"ready\"} first. Calls act on a private test world. Reads show the server unless side is client. Screen actions \
+const INSTRUCTIONS: &str = "Drives a Minecraft client started from this Fabric checkout. Call mc_run \
+{\"action\":\"start\",\"name\":\"...\"} to start one without a window or sound in its own test world, then mc_wait \
+{\"for\":\"ready\"}, and mc_run {\"action\":\"stop\"} when done. A first start can take minutes. A game that the user or a shell \
+started with `./gradlew -I \"$MCDEV_HOME/dev.gradle\" runClient` (or runServer) works too, and shows a window if the user wants to \
+watch. mc_run never stops that one. Calls act on a private test world. Reads show the server unless side is client. Screen actions \
 need the revision from mc_tree. mc_state {\"target\":\"logs\"} has the game's log, and {\"target\":\"sounds\"} what can be heard. \
 After editing resources, data or Java, call mc_reload. Only if it answers restart_required, or for code that already ran such \
-as registering a block or item, call mc_world {\"action\":\"stop\"} and run the Gradle task again.";
+as registering a block or item, stop the game and start it again.";
 
 fn base64(bytes: &[u8]) -> String {
     const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -36,11 +37,15 @@ fn write(message: &Value) {
     let _ = writeln!(out, "{message}").and_then(|()| out.flush());
 }
 
-fn call(params: &Value, cancel: &Cancel) -> Result<Vec<Value>, Error> {
+fn call(launches: &Launches, params: &Value, cancel: &Cancel) -> Result<Vec<Value>, Error> {
     let name = params["name"].as_str().unwrap_or_default();
     let args = params.get("arguments").filter(|a| !a.is_null()).cloned().unwrap_or(json!({}));
+    if name == "mc_run" {
+        return launches.handle(args, cancel).map(|status| vec![json!({"type": "text", "text": status.to_string()})]);
+    }
     let request = Request::from_tool(name, args).map_err(|e| Error::new("bad_request", e))?;
-    let (result, images) = crate::dispatch(&Run::find()?, &request, cancel)?;
+    let run = launches.run()?;
+    let (result, images) = if request.is_wait_ready() { (launches.wait_ready(&run, &request, cancel)?, Images::None) } else { crate::dispatch(&run, &request, cancel)? };
     let mut content = vec![json!({"type": "text", "text": result.to_string()})];
     if let Images::One(png) = images {
         content.insert(0, json!({"type": "image", "data": base64(&png), "mimeType": "image/png"}));
@@ -50,6 +55,7 @@ fn call(params: &Value, cancel: &Cancel) -> Result<Vec<Value>, Error> {
 
 pub fn serve() {
     let active: Arc<Mutex<HashMap<String, Cancel>>> = Arc::default();
+    let launches: Arc<Launches> = Arc::default();
     for line in io::stdin().lock().lines() {
         let Ok(line) = line else { break };
         if line.trim().is_empty() {
@@ -90,8 +96,9 @@ pub fn serve() {
                 let cancel = Cancel::default();
                 active.lock().unwrap().insert(key.clone(), cancel.clone());
                 let active = active.clone();
+                let launches = launches.clone();
                 thread::spawn(move || {
-                    let result = match call(&params, &cancel) {
+                    let result = match call(&launches, &params, &cancel) {
                         Ok(content) => json!({"content": content}),
                         Err(error) => json!({"content": [{"type": "text", "text": json!({"error": error}).to_string()}], "isError": true}),
                     };
