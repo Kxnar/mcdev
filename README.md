@@ -4,7 +4,8 @@ This is meant to be a simple and lightweight alternative to HeadlessMc and Headl
 
 It is simplistic and minimal by design. My philosophy is that as agents get better, they'll need less and less steering to be competent (in fact, they already are competent). By giving them a simple set of primitive CLI commands, they perform at their best.
 
-Your agent can use MCP to launch Minecraft in a private test world without opening a window or editing your Gradle files. Turn on [rendering on demand](docs/render.md) to save CPU while the agent writes code.
+Your agent can use the MCP to launch Minecraft in a private test world without opening a window or editing your Gradle files. 
+We also have a [rendering on demand](docs/render.md) option to save CPU usage while the agent writes code, for accessibility reasons.
 
 [Agent setup prompt](GUIDE.md#give-this-to-your-agent) · [MCP tools](GUIDE.md#mcp) · [Example mod](showcase/)
 
