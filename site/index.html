@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>mcdev for Fabric mods</title>
-<meta name="description" content="mcdev gives a coding agent a running Minecraft to look at, click through and step tick by tick while it writes your Fabric mod.">
+<meta name="description" content="A lightweight CLI and MCP server for testing Fabric mods in a real Minecraft client on Linux.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Atkinson+Hyperlegible+Next:wght@400;600&family=Pixelify+Sans:wght@500;600&family=JetBrains+Mono:wght@400;600&display=swap">
@@ -87,8 +87,8 @@ footer{padding:30px max(5vw,18px);background:#081518;color:var(--soft);font-size
 <header>
   <div class="sky"><div class="inner">
     <nav aria-label="Page"><b>mcdev</b><a href="#screen">Screens</a><a href="#ticks">Ticks</a><a href="#world">World</a><a href="#start">Start</a></nav>
-    <h1>Let your coding agent play the mod it is writing</h1>
-    <p>mcdev gives an agent a running Minecraft to look at, click through and step tick by tick. Your Fabric project stays exactly as it is.</p>
+    <h1>Let your agent test your Fabric mod</h1>
+    <p>mcdev is a lightweight CLI and MCP server for Linux. Your agent can reproduce a bug in a private Minecraft world and show you the fix without opening a window.</p>
     <a class="go" href="#start">Set it up</a>
   </div></div>
   <div class="film">
@@ -148,7 +148,7 @@ mcdev resume</code></pre>
 
 <section class="band"><div class="inner">
   <h2>What an agent can do in the game</h2>
-  <p class="lead">Everything done in the game is a shell command and also part of an MCP tool. Results are JSON, pictures or video.</p>
+  <p class="lead">Use the CLI or MCP to inspect the game, interact with it and capture the results.</p>
   <div class="tools" id="tools"></div>
 </div></section>
 
@@ -158,18 +158,19 @@ mcdev resume</code></pre>
     <div class="steps">
       <div><p>Build it once. You need Rust, and Java 25 as <code>JAVA_HOME</code>.</p><pre tabindex="0"><code>./build.sh
 export MCDEV_HOME="$PWD/dist" PATH="$PWD/dist/bin:$PATH"</code></pre></div>
-      <div><p>In your mod’s project, start the game and leave it running.</p><pre tabindex="0"><code>./gradlew -I "$MCDEV_HOME/dev.gradle" runClient</code></pre></div>
+      <div><p>From your Fabric project, launch Minecraft headlessly.</p><pre tabindex="0"><code>MCDEV_HEADLESS=1 MCDEV_RENDER=demand ./gradlew -I "$MCDEV_HOME/dev.gradle" runClient</code></pre></div>
       <div><p>From another shell in the same project, or from your agent:</p><pre tabindex="0"><code>mcdev wait ready
 mcdev setblock 0 65 2 minecraft:chest
 mcdev teleport 0.5 65 0.5
 mcdev interact 0 65 2
 mcdev tree
 mcdev shot > chest.png</code></pre></div>
-      <div><p>For MCP, have the agent host run <code>mcdev mcp</code> in the project.</p></div>
+      <div><p>Using MCP? Run <code>mcdev mcp</code> from your agent host in the project. The agent can start and stop Minecraft itself with <code>mc_run</code>.</p></div>
     </div>
     <dl class="facts">
       <div><dt>Nothing ends up in your mod</dt><dd>The helper mod is loaded only when you pass <code>-I</code>. Normal runs and the JAR you publish contain none of it.</dd></div>
       <div><dt>It keeps to its own test world</dt><dd>Each run gets a private directory. It never opens your saves, does not sign in, and is reached through a local socket, not the network.</dd></div>
+      <div><dt>Use less CPU between checks</dt><dd>Set <code>MCDEV_RENDER=demand</code> before launching headlessly. The client draws once a second at rest and resumes full rendering for captures.</dd></div>
       <div><dt>It also runs without a display</dt><dd>On Linux the whole client runs on a machine with no screen, pictures and input included. <code>runServer</code> works too.</dd></div>
       <div><dt>What it has been tested on</dt><dd>Linux, with Minecraft 1.20.1, 1.21.1, 1.21.11, 26.2 and 26.4.1. Other versions are refused. Kotlin mods and Iris with a shader pack work too.</dd></div>
       <div><dt>What needs a restart</dt><dd>Edited textures, models, language files, recipes, tags and Java method bodies load into the running game. With JetBrains’ Java, so do new methods, fields and mixins. New blocks and items need a restart.</dd></div>

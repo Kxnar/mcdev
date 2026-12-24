@@ -1,6 +1,8 @@
 ![mcdev — Simple headless testing for agent-driven Minecraft mod development](site/media/mcdev.svg)
 
-Your coding agent can launch the real Minecraft client headlessly, reproduce a bug in your Fabric mod and check its fix without taking over your screen.
+mcdev is a lightweight CLI and MCP server for testing Fabric mods on Linux. Your coding agent can launch Minecraft in a private world, reproduce a bug and show you the fix without opening a window.
+
+No changes to your Gradle files. Turn on [rendering on demand](docs/render.md) to save CPU while the agent edits code.
 
 [Agent setup prompt](GUIDE.md#give-this-to-your-agent) · [MCP tools](GUIDE.md#mcp) · [Example mod](showcase/)
 
@@ -24,6 +26,8 @@ The right panel shows the JSON that `mcdev tree` returns for each highlighted el
 
 Your agent can replay the steps that triggered a bug, reload code or assets in the same world and compare screenshots before and after the fix. If the test fails again, it gets a screenshot and recent log warnings to investigate.
 
-## Clean up before release
+## Check the release
 
-The bridge stays out of your mod JAR. [`mcdev clean`](GUIDE.md#removing-mcdev-from-a-project) previews the optional hooks, test files and snapshots you can remove before rebuilding. It flags other references for review and leaves Git history and published JARs untouched.
+The bridge stays out of your mod JAR. The optional [HeadlessMc smoke test](docs/release.md) launches the packaged JAR outside Loom and checks that your mod loads and the client enters a world.
+
+[`mcdev clean`](GUIDE.md#removing-mcdev-from-a-project) previews the optional hooks, test files and snapshots you can remove before rebuilding. It flags other references for review and leaves Git history and published JARs untouched.
