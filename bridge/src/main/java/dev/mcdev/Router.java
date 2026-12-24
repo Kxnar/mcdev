@@ -289,6 +289,7 @@ public final class Router {
 		TraceAction action = call.args.choice("action", TraceAction.class, null);
 		if (action == TraceAction.START) {
 			call.args.only();
+			if (client != null) client.warmUp(call);
 			return Trace.start(call);
 		}
 		call.args.only("limit");

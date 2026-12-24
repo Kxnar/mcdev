@@ -129,6 +129,13 @@ public final class GameThread {
 		this.await(call, () -> this.name + " stopped advancing", () -> --left[0] <= 0 ? Boolean.TRUE : null);
 	}
 
+	/** Whether anything waits for a boundary. */
+	public boolean awaited() {
+		synchronized (this.waiting) {
+			return !this.waiting.isEmpty();
+		}
+	}
+
 	/** Called on the game thread at each boundary. */
 	public void boundary() {
 		List<Job<?>> due;

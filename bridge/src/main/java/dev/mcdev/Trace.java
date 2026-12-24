@@ -144,6 +144,10 @@ public final class Trace {
 	private Trace() {
 	}
 
+	public static boolean running() {
+		return active != null;
+	}
+
 	/** Called where a thread sets up the profiler for one tick or frame. */
 	public static ProfilerFiller wrap(String thread, ProfilerFiller original) {
 		Running running = active;

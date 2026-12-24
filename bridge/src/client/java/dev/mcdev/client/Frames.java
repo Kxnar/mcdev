@@ -43,7 +43,13 @@ public final class Frames {
 		if (lastFrame != 0) INTERVALS.add(now - lastFrame);
 		lastFrame = now;
 		WORK.add(Minecraft.getInstance().getFrameTimeNs());
+		RenderOnDemand.drawn();
 		Grabber.completed();
+	}
+
+	/** Called on the render thread when a frame was left out. The time until the next one says nothing. */
+	static void skipped() {
+		lastFrame = 0;
 	}
 
 	/** Called on the render thread around everything the game draws. */
@@ -82,9 +88,11 @@ public final class Frames {
 			case HIGHLIGHT -> args.only("pos", "uuid", "seconds");
 		}
 		return switch (action) {
-			case SHOT -> shot(call, reply);
-			case CAPTURE -> capture(call, reply);
-			case RECORD -> record(call, reply);
+			case SHOT, CAPTURE, RECORD -> {
+				try (RenderOnDemand.Hold hold = RenderOnDemand.hold(call)) {
+					yield action == Action.SHOT ? shot(call, reply) : action == Action.CAPTURE ? capture(call, reply) : record(call, reply);
+				}
+			}
 			case RECORD_STOP -> stopRecording();
 			case ORBIT -> View.orbit(call);
 			case POSE -> View.pose(call);
@@ -361,6 +369,34 @@ public final class Frames {
 	}
 
 	static JsonObject await(Call call) {
+		try (RenderOnDemand.Hold hold = RenderOnDemand.hold(call)) {
+			return measure(call);
+		}
+	}
+
+	/** Draws for a second, because there are no recent frames to tell about. */
+	static JsonObject sample(Call call) {
+		try (RenderOnDemand.Hold hold = RenderOnDemand.hold(call)) {
+			long[] first = {-1, 0};
+			return ClientBridge.FRAME.await(call, () -> "no frame was drawn", () -> {
+				long now = System.nanoTime();
+				if (first[0] < 0) {
+					first[0] = count;
+					first[1] = now;
+				}
+				long drawn = count - first[0], took = now - first[1];
+				if (drawn < 2 || took < 1_000_000_000L) return null;
+				JsonObject out = new JsonObject();
+				out.addProperty("fps", Math.round(drawn * 1e9 / took));
+				out.addProperty("fps_window_ms", took / 1_000_000);
+				out.addProperty("rendering", "on_demand");
+				timing(Math.min(1200, drawn)).entrySet().forEach(entry -> out.add(entry.getKey(), entry.getValue()));
+				return out;
+			});
+		}
+	}
+
+	private static JsonObject measure(Call call) {
 		int frames = call.args.integer("frames", 1, 100_000);
 		long first = ClientBridge.TICK.run(call, Frames::count) + 1;
 		ClientBridge.FRAME.await(call, () -> "only " + Math.max(0, count - first) + " of " + frames + " frames were drawn", () -> count >= first + frames ? Boolean.TRUE : null);

@@ -45,3 +45,4 @@ accessible	field	net/minecraft/client/sounds/SoundEngine	loaded	Z
 accessible	field	net/minecraft/client/sounds/SoundEngine	instanceToChannel	Ljava/util/Map;
 accessible	field	net/minecraft/client/sounds/WeighedSoundEvents	list	Ljava/util/List;
 accessible	field	net/minecraft/world/level/Level	threadSafeRandom	Lnet/minecraft/util/RandomSource;
+accessible	field	net/minecraft/client/renderer/LevelRenderer	visibleSections	Lit/unimi/dsi/fastutil/objects/ObjectArrayList;

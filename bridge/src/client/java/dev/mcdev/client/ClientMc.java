@@ -330,6 +330,78 @@ final class ClientMc {
 		/*return minecraft().levelRenderer.hasRenderedAllChunks();*/
 	}
 
+	/** What the game does with every frame besides drawing. */
+	static void withoutFrame() {
+		Minecraft minecraft = minecraft();
+		//? if >=26.4 {
+		minecraft.gui.update(minecraft.deltaTracker);
+		//?} else if >=26.1 {
+		/*minecraft.gui.update();
+		*///?}
+		//? if >=26.1 {
+		minecraft.deltaTracker.advanceRealTime(net.minecraft.util.Util.getMillis());
+		minecraft.level.update();
+		minecraft.gameRenderer.update(minecraft.deltaTracker);
+		com.mojang.blaze3d.systems.RenderSystem.executePendingTasks();
+		//?} else {
+		/*minecraft.level.pollLightUpdates();
+		minecraft.level.getChunkSource().getLightEngine().runLightUpdates();
+		var view = minecraft.options.getCameraType();
+		Entity entity = minecraft.getCameraEntity() == null ? minecraft.player : minecraft.getCameraEntity();
+		minecraft.gameRenderer.getMainCamera().setup(minecraft.level, entity, !view.isFirstPerson(), view.isMirrored(), partialTick(entity));
+		*///?}
+	}
+
+	//? if >=1.21.11 && <26.1 {
+	/*private static float partialTick(Entity entity) {
+		return minecraft().level.tickRateManager().isEntityFrozen(entity) ? 1 : minecraft().deltaTracker.getGameTimeDeltaPartialTick(true);
+	}
+	*///?} else if >=1.20.5 && <1.21.11 {
+	/*private static float partialTick(Entity entity) {
+		return minecraft().level.tickRateManager().isEntityFrozen(entity) ? 1 : minecraft().timer.getGameTimeDeltaPartialTick(true);
+	}
+	*///?} else if <1.20.5 {
+	/*private static float partialTick(Entity entity) {
+		return minecraft().getFrameTime();
+	}
+	*///?}
+
+	/** Stands for the terrain in view and changes with it. 0 while some is still being built or fades in. */
+	static long terrain() {
+		if (!terrainDrawn()) return 0;
+		long sum = 1;
+		//? if >=26.4 {
+		long now = net.minecraft.util.Util.getMillis(), fade = Math.round(minecraft().options.chunkSectionFadeInTime().get() * 1000);
+		for (var section : minecraft().levelRenderer.visibleSections()) {
+			if (section.getVisibility(now, fade) < 1) return 0;
+			sum = sum * 31 + System.identityHashCode(section.getSectionMesh());
+		}
+		//?} else if >=26.1 {
+		/*long now = net.minecraft.util.Util.getMillis();
+		for (var section : minecraft().levelRenderer.visibleSections()) {
+			if (section.getVisibility(now) < 1) return 0;
+			sum = sum * 31 + System.identityHashCode(section.getSectionMesh());
+		}
+		*///?} else if >=1.21.11 {
+		/*long now = net.minecraft.util.Util.getMillis();
+		for (var section : minecraft().levelRenderer.visibleSections) {
+			if (section.getVisibility(now) < 1) return 0;
+			sum = sum * 31 + System.identityHashCode(section.getSectionMesh());
+		}
+		*///?} else if >=1.20.5 {
+		/*for (var section : minecraft().levelRenderer.visibleSections) sum = sum * 31 + System.identityHashCode(section.getCompiled());
+		*///?} else
+		/*for (var visible : minecraft().levelRenderer.renderChunksInFrustum) sum = sum * 31 + System.identityHashCode(visible.chunk.getCompiledChunk());*/
+		return sum == 0 ? 1 : sum;
+	}
+
+	/** The game draws less often once nobody touched it for a minute. */
+	static void active() {
+		//? if >=1.21.11 {
+		minecraft().getFramerateLimitTracker().onInputReceived();
+		//?}
+	}
+
 	static int framerateLimit() {
 		//? if >=1.21.11 {
 		return minecraft().getFramerateLimitTracker().getFramerateLimit();

@@ -81,7 +81,7 @@ public final class ClientBridge implements ClientModInitializer, ClientSide {
 	}
 
 	public static void endFrame() {
-		if (!Bridge.ACTIVE) return;
+		if (!Bridge.ACTIVE || RenderOnDemand.skipped()) return;
 		Randomness.drawing(false);
 		Screens.endFrame();
 		Frames.completed();
@@ -184,6 +184,7 @@ public final class ClientBridge implements ClientModInitializer, ClientSide {
 			out.add("screen", Screens.describe(ClientMc.screen()));
 			out.addProperty("revision", Screens.revision());
 			out.addProperty("frame", Frames.count());
+			if (RenderOnDemand.enabled()) out.addProperty("rendering", "on_demand");
 			out.addProperty("framebuffer_width", minecraft.getWindow().getWidth());
 			out.addProperty("framebuffer_height", minecraft.getWindow().getHeight());
 			return out;
@@ -211,6 +212,11 @@ public final class ClientBridge implements ClientModInitializer, ClientSide {
 	}
 
 	@Override
+	public void warmUp(Call call) {
+		RenderOnDemand.hold(call).close();
+	}
+
+	@Override
 	public JsonElement act(Call call) {
 		return Actions.act(call);
 	}
@@ -227,6 +233,11 @@ public final class ClientBridge implements ClientModInitializer, ClientSide {
 
 	@Override
 	public JsonObject performance(Call call) {
+		if (RenderOnDemand.enabled()) {
+			JsonObject out = Frames.sample(call);
+			out.addProperty("framerate_limit", ClientBridge.TICK.run(call, ClientMc::framerateLimit));
+			return out;
+		}
 		return TICK.run(call, () -> {
 			Minecraft minecraft = Minecraft.getInstance();
 			JsonObject out = new JsonObject();

@@ -72,6 +72,12 @@ final class Grabber implements AutoCloseable {
 		}
 	}
 
+	static boolean any() {
+		synchronized (ACTIVE) {
+			return !ACTIVE.isEmpty();
+		}
+	}
+
 	// Hooks on the render thread.
 
 	/** The world is drawn and the interface is not. */
