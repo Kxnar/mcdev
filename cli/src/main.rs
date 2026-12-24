@@ -1,5 +1,6 @@
 //! `mcdev`: small verbs for a Minecraft started with dev.gradle. Each one sends a single request.
 
+mod clean;
 mod image;
 mod link;
 mod logs;
@@ -441,6 +442,15 @@ enum Verb {
     },
     /// Reload resources, data and Java as their files change, until interrupted
     Watch,
+    /// List what mcdev left in the project: entrypoints, their classes, checks and snapshots. --apply removes it
+    Clean {
+        /// Remove what is listed, after copying it to a backup outside the project
+        #[arg(long)]
+        apply: bool,
+        /// Also this project's test worlds, logs and recordings in the mcdev directory. These get no backup
+        #[arg(long)]
+        runs: bool,
+    },
     /// Move the view without the player
     Camera {
         #[command(subcommand)]
@@ -966,7 +976,7 @@ fn to_request(verb: Verb) -> Result<Request, Error> {
             let value = value.map(|v| serde_json::from_str(&v).ok().filter(|v: &Value| v.is_number() || v.is_boolean()).unwrap_or(json!(v)));
             reload(ReloadAction::TweakSet, id, value)
         }
-        Verb::Mcp | Verb::RecordWorker { .. } | Verb::Sheet { .. } | Verb::Diff { .. } | Verb::Test { .. } | Verb::Watch => return Err(usage("this command sends no request")),
+        Verb::Mcp | Verb::RecordWorker { .. } | Verb::Sheet { .. } | Verb::Diff { .. } | Verb::Test { .. } | Verb::Watch | Verb::Clean { .. } => return Err(usage("this command sends no request")),
     })
 }
 
@@ -1064,6 +1074,10 @@ fn execute(cli: Cli) -> Result<(), Error> {
     let run = Run::find()?;
     if let Verb::Events { after, limit, follow: true } = cli.verb {
         return follow(&run, after, limit);
+    }
+    if let Verb::Clean { apply, runs } = cli.verb {
+        let result = clean::clean(&run, apply, runs)?;
+        return print(&result).map_err(|e| Error::new("write_failed", e.to_string()));
     }
     if matches!(cli.verb, Verb::Shot { out: None, .. }) && io::stdout().is_terminal() {
         return Err(usage("shot writes a PNG, so redirect it or name a file: mcdev shot --out frame.png"));

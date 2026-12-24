@@ -10,6 +10,14 @@ Your project is not changed. Without `-I`, Gradle runs and the built JAR contain
 
 Runs on Linux with Minecraft 1.20.1, 1.21.1, 1.21.11, 26.2 and 26.4.1. `dev.gradle` picks the bridge for your project's version and stops with a message for any other. The 1.x versions need Fabric Loader 0.16 or later, the 26.x versions 0.20.1.
 
+## Give this to your agent
+
+An agent with shell access can build and use the CLI directly. Open your Fabric project and give it a task like this one.
+
+> Read https://github.com/Kxnar/mcdev/blob/main/GUIDE.md and set up mcdev outside this project if needed. Launch this mod headlessly in a separate test world. Reproduce the bug, fix it, then rerun the same check. Show me the before and after screenshots and what you verified.
+
+Include the bug and what you expected to happen. The agent needs access to the project, the build tools and the game. For an agent that uses [MCP](#mcp), configure the server once in its host. The server advertises its tools and startup instructions when it connects. Launching Minecraft still requires a shell or someone to start the Gradle task.
+
 ## Build
 
 Needs Rust, and Java 25 as `JAVA_HOME`. The game runs on whichever Java your project uses.
@@ -198,6 +206,22 @@ mcdev click part heliograph:kiln.mode.powered --revision 7
 ```
 
 A source that fails is listed under `part_errors`, and the rest still appear.
+
+### Removing mcdev from a project
+
+The bridge is never in your JAR, but the entrypoints above and their classes are, because they are part of your mod. `clean` finds them, and the `*.mcdev` checks and `snapshots/*.png` in the project:
+
+```sh
+mcdev clean                  # only lists
+mcdev clean --apply          # removes what it listed
+mcdev clean --apply --runs   # also this project's test worlds, logs and recordings
+./gradlew clean build        # a JAR without them
+```
+
+- What it removes from the project is first copied to `removed/` in the mcdev directory, `~/.cache/mcdev` by default. Runs are deleted for good, and only while no game uses them.
+- A class that other code still names stays, and is listed under `kept` with the reason.
+- `mentions` lists other files that say `mcdev`, such as `.mcp.json` or a build script, and comments that name a removed class. Those are yours to edit.
+- Pictures you saved elsewhere with `--out`, Git history and JARs you already published are not touched.
 
 ### Without a display
 

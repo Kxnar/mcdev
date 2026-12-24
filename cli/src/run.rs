@@ -36,6 +36,16 @@ fn project_root() -> Result<PathBuf, Error> {
         .ok_or_else(|| bad(format!("no Gradle project at or above {}. Run mcdev in the checkout or set MCDEV_PROJECT", here.display())))
 }
 
+/// The directory name of a checkout's run.
+fn directory(root: &Path, name: &str) -> String {
+    let mut hash = Sha256::new();
+    hash.update(root.as_os_str().as_bytes());
+    hash.update([0]);
+    hash.update(name.as_bytes());
+    let id: String = hash.finalize().iter().take(6).map(|b| format!("{b:02x}")).collect();
+    format!("{name}-{id}")
+}
+
 impl Run {
     pub fn find() -> Result<Run, Error> {
         let root = project_root()?;
@@ -51,13 +61,25 @@ impl Run {
         if !base.is_absolute() {
             return Err(bad(format!("MCDEV_DIR {} must be an absolute path", base.display())));
         }
-        let mut hash = Sha256::new();
-        hash.update(root.as_os_str().as_bytes());
-        hash.update([0]);
-        hash.update(name.as_bytes());
-        let id: String = hash.finalize().iter().take(6).map(|b| format!("{b:02x}")).collect();
-        let dir = base.join("runs").join(format!("{name}-{id}"));
+        let dir = base.join("runs").join(directory(&root, &name));
         Ok(Run { root, name, dir })
+    }
+
+    /// Where mcdev keeps everything, MCDEV_DIR or ~/.cache/mcdev.
+    pub fn base(&self) -> &Path {
+        self.dir.ancestors().nth(2).unwrap()
+    }
+
+    /// The directories of every run this checkout has had, whatever its name.
+    pub fn all(&self) -> Vec<PathBuf> {
+        let entries = self.base().join("runs").read_dir().into_iter().flatten().flatten();
+        let mut dirs: Vec<PathBuf> = entries
+            .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+            .filter(|e| e.file_name().to_str().and_then(|n| n.rsplit_once('-')).is_some_and(|(name, _)| e.file_name() == *directory(&self.root, name)))
+            .map(|e| e.path())
+            .collect();
+        dirs.sort();
+        dirs
     }
 
     pub fn socket(&self) -> PathBuf {

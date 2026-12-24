@@ -1,32 +1,27 @@
 ![mcdev — Simple headless testing for agent-driven Minecraft mod development](site/media/mcdev.svg)
 
-Your coding agent can run your Fabric mod in the real Minecraft client, play through a bug and check its fix. It all runs headlessly on Linux, leaving your desktop alone.
+Your coding agent can launch the real Minecraft client headlessly, reproduce a bug in your Fabric mod and check its fix without taking over your screen.
 
-[Agent guide](GUIDE.md) · [MCP](GUIDE.md#mcp) · [Example mod](showcase/)
+[Agent setup prompt](GUIDE.md#give-this-to-your-agent) · [MCP tools](GUIDE.md#mcp) · [Example mod](showcase/)
 
 [![A beam passes through a lens and powers a kiln in Heliograph. Click to watch the recording.](site/media/loop.webp)](site/media/loop.mp4)
 
 *Captured in [Heliograph](showcase/), the Fabric mod we built to test mcdev. [Watch the clip ↗](site/media/loop.mp4)*
 
-## How much work does a kiln do in 20 ticks?
+## One command, two views
 
-Your agent can pause the game and advance it by exactly 20 ticks. We ran [the same test](showcase/capture.sh) with three lenses to see how each one affected the kiln.
+Each `mcdev step 20` advances the world and the kiln screen together. Watch the beams above and the progress bars below. Amber adds **20** points per step, Cyan **40** and Violet **80**.
 
-| Amber | Cyan | Violet |
-| :---: | :---: | :---: |
-| ![Amber beam](site/media/lens-amber.webp) | ![Cyan beam](site/media/lens-cyan.webp) | ![Violet beam](site/media/lens-violet.webp) |
-| **+20** progress | **+40** progress | **+80** progress |
+[![Three lens tests with matching kiln screens. After 60 ticks the agent inspects slot 3 and switches the amber kiln to redstone mode.](site/media/kiln.gif)](site/media/kiln.mp4)
 
-## Can it read a custom screen?
+At 60 ticks, Violet has smelted one ingot and started the next. The agent then inspects slot 3, reads the amber kiln’s progress and clicks its redstone control by name.
 
-<img align="right" width="36%" src="site/media/kiln.webp" alt="Light Kiln showing a cyan beam, copper ingots and a partially filled progress bar">
-
-Yes. Alongside the screenshot, your agent can read slots, buttons and any custom controls the mod exposes.
-
-In [this capture](site/media/captures.js), the kiln reports **130 of 200 progress points**. The agent can check that the screen says **65% done** and switch modes by name, even if the button moves.
-
-<br clear="right">
+[Watch in full resolution](site/media/kiln.mp4) · [How Heliograph exposes custom controls](GUIDE.md#naming-what-a-screen-draws-itself)
 
 ## From bug report to regression test
 
 Your agent can replay the steps that triggered a bug, reload code or assets in the same world and compare screenshots before and after the fix. If the test fails again, it gets a screenshot and recent log warnings to investigate.
+
+## Clean up before release
+
+The bridge stays out of your mod JAR. [`mcdev clean`](GUIDE.md#removing-mcdev-from-a-project) previews the optional hooks, test files and snapshots you can remove before rebuilding. It flags other references for review and leaves Git history and published JARs untouched.
