@@ -98,6 +98,23 @@ final class Parts {
 		return out;
 	}
 
+	/** The last part drawn over this point, or null. */
+	static String at(Screen screen, double x, double y) {
+		JsonObject now = new JsonObject();
+		add(now, screen);
+		String found = null;
+		if (now.has("parts")) {
+			for (var element : now.getAsJsonArray("parts")) {
+				JsonObject part = element.getAsJsonObject();
+				if (!part.has("bounds")) continue;
+				JsonArray box = part.getAsJsonArray("bounds");
+				double left = box.get(0).getAsInt(), top = box.get(1).getAsInt();
+				if (x >= left && x < left + box.get(2).getAsInt() && y >= top && y < top + box.get(3).getAsInt()) found = part.get("id").getAsString();
+			}
+		}
+		return found;
+	}
+
 	/** Reads the parts again, because one may have moved since the caller saw it. */
 	static double[] centre(Screen screen, String id) {
 		JsonObject now = new JsonObject();

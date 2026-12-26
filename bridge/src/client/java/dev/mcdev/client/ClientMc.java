@@ -10,6 +10,7 @@ import com.mojang.blaze3d.pipeline.RenderTarget;
 import com.mojang.blaze3d.platform.InputConstants;
 import com.mojang.blaze3d.platform.NativeImage;
 import com.mojang.blaze3d.platform.Window;
+import dev.mcdev.Terrain;
 import dev.mcdev.World;
 import net.minecraft.client.Camera;
 import net.minecraft.client.KeyMapping;
@@ -459,7 +460,58 @@ final class ClientMc {
 		/*return on;*/
 	}
 
+	/** Hides the HUD, and with it the hand and the outline of the block in reach, as F1 does. Returns whether they were hidden before. */
+	static boolean hideHud(boolean hide) {
+		//? if >=26.2 {
+		boolean before = minecraft().gui.hud.isHidden;
+		minecraft().gui.hud.isHidden = hide;
+		//?} else {
+		/*boolean before = minecraft().options.hideGui;
+		minecraft().options.hideGui = hide;
+		*///?}
+		return before;
+	}
+
 	// The world.
+
+	/** Whether the client already has the level but still covers it with a loading screen. */
+	static boolean loadsTerrain(Screen screen) {
+		//? if <1.21.11 {
+		/*if (screen instanceof net.minecraft.client.gui.screens.ReceivingLevelScreen) return true;
+		*///?}
+		return screen instanceof net.minecraft.client.gui.screens.LevelLoadingScreen;
+	}
+
+	/** Goes on where the game asks about experimental settings, which a mod's own dimension counts as. It asks each time such a world is opened. */
+	static void answerExperimental(Screen screen) {
+		if (!(screen instanceof net.minecraft.client.gui.screens.BackupConfirmScreen question)) return;
+		if (!(screen.getTitle().getContents() instanceof net.minecraft.network.chat.contents.TranslatableContents title) || !title.getKey().equals("selectWorld.backupQuestion.experimental")) return;
+		//? if >=1.20.5 {
+		question.onProceed.proceed(false, false);
+		//?} else
+		/*question.listener.proceed(false, false);*/
+	}
+
+	/** Saves and closes the world, and returns when its server has stopped. */
+	static void leaveWorld() {
+		var saving = net.minecraft.network.chat.Component.translatable("menu.savingLevel");
+		//? if >=1.21.11 {
+		minecraft().disconnectFromWorld(saving);
+		//?} else {
+		/*minecraft().level.disconnect();
+		//? if >=1.20.5 {
+		minecraft().disconnect(new net.minecraft.client.gui.screens.GenericMessageScreen(saving));
+		//?} else
+		minecraft().clearLevel(new net.minecraft.client.gui.screens.GenericDirtMessageScreen(saving));
+		setScreen(new TitleScreen());
+		*///?}
+	}
+
+	static void deleteWorld() throws java.io.IOException {
+		try (var world = minecraft().getLevelSource().createAccess(World.NAME)) {
+			world.deleteLevel();
+		}
+	}
 
 	/** Runs the body once whatever is running now has returned. */
 	static void schedule(Runnable body) {
@@ -491,7 +543,8 @@ final class ClientMc {
 			/*minecraft().createWorldOpenFlows().loadLevel(new TitleScreen(), World.NAME);*/
 			return;
 		}
-		WorldOptions options = WorldOptions.defaultWithRandomSeed().withSeed(OptionalLong.of(0)).withStructures(false);
+		Terrain terrain = Terrain.ofRun();
+		WorldOptions options = WorldOptions.defaultWithRandomSeed().withSeed(OptionalLong.of(terrain.seed())).withStructures(terrain.normal());
 		//? if >=26.1 {
 		LevelSettings settings = new LevelSettings(World.NAME, GameType.SURVIVAL,
 				new LevelSettings.DifficultySettings(Difficulty.NORMAL, false, false), true, WorldDataConfiguration.DEFAULT);

@@ -54,7 +54,8 @@ class NewerGlfw implements CommandLineArgumentProvider, Serializable {
 
 /** Prepares the run directory just before the game starts. */
 class PrepareRun implements Action<Task>, Serializable {
-	String base, run, kind, project, name
+	String base, run, kind, project, name, terrain
+	boolean fresh
 	List<String> resources
 	List<JavaSources> java
 
@@ -89,9 +90,10 @@ class PrepareRun implements Action<Task>, Serializable {
 			try {
 				def game = dir.resolve(kind)
 				makePrivate(game)
+				def ground = prepareWorld(game)
 				Files.write(dir.resolve('resources'), resources)
 				Files.writeString(dir.resolve('java.json'), JsonOutput.toJson(java.collect { it.describe() }))
-				kind == 'client' ? prepareClient(game) : prepareServer(game)
+				kind == 'client' ? prepareClient(game) : prepareServer(game, ground)
 			} finally {
 				lock.release()
 			}
@@ -100,19 +102,29 @@ class PrepareRun implements Action<Task>, Serializable {
 		println "mcdev: ${dir}"
 	}
 
+	/** Decides what the test world is made of, as "flat 0" or "normal SEED". A world that exists keeps its terrain. */
+	private String prepareWorld(Path game) {
+		def world = game.resolve(kind == 'client' ? 'saves/mcdev' : 'mcdev')
+		def note = game.resolve('terrain')
+		if (fresh) world.toFile().deleteDir()
+		def current = Files.exists(note) ? Files.readString(note).strip() : 'flat 0'
+		if (Files.exists(world)) {
+			if (terrain != null && terrain != current) {
+				throw new GradleException("mcdev: the test world of run '${name}' has ${current} terrain, not ${terrain}. Start with --fresh (MCDEV_FRESH=1) to delete it, or use another run")
+			}
+			return current
+		}
+		Files.writeString(note, terrain ?: 'flat 0')
+		return terrain ?: 'flat 0'
+	}
+
 	private static void prepareClient(Path game) {
 		def options = game.resolve('options.txt')
 		// Only the options that would stop an unattended first start, or cover its pictures with hints.
 		if (!Files.exists(options)) Files.writeString(options, 'onboardAccessibility:false\npauseOnLostFocus:false\ntutorialStep:none\n')
 	}
 
-	private static void prepareServer(Path game) {
-		def eula = new Properties()
-		def file = game.resolve('eula.txt')
-		if (Files.exists(file)) Files.newBufferedReader(file).withCloseable { eula.load(it) }
-		if (eula.getProperty('eula') != 'true') {
-			throw new GradleException("mcdev: Minecraft's server only starts once you have accepted its EULA, https://aka.ms/MinecraftEULA. If you do, put eula=true in ${file}")
-		}
+	private static void prepareServer(Path game, String ground) {
 		def path = game.resolve('server.properties')
 		def settings = new Properties()
 		if (Files.exists(path)) Files.newBufferedReader(path).withCloseable { settings.load(it) }
@@ -120,13 +132,20 @@ class PrepareRun implements Action<Task>, Serializable {
 		settings.putAll([
 			'server-ip': '127.0.0.1', 'server-port': '0', 'enable-rcon': 'false', 'enable-query': 'false',
 			'management-server-enabled': 'false', 'enable-status': 'false',
-			// Ticks without players, in the same flat world a client gets.
-			'pause-when-empty-seconds': '0', 'level-name': 'mcdev', 'level-type': 'minecraft:flat', 'level-seed': '0', 'generate-structures': 'false',
+			// Ticks without players, in the same world a client gets.
+			'pause-when-empty-seconds': '0', 'level-name': 'mcdev', 'level-type': ground.startsWith('normal') ? 'minecraft:normal' : 'minecraft:flat',
+			'level-seed': ground.split(' ')[1], 'generate-structures': ground.startsWith('normal').toString(),
 			'generator-settings': '{"biome":"minecraft:plains","layers":[{"block":"minecraft:bedrock","height":1},{"block":"minecraft:stone","height":125},{"block":"minecraft:dirt","height":2},{"block":"minecraft:grass_block","height":1}]}',
 		])
 		settings.putIfAbsent('view-distance', '4')
 		settings.putIfAbsent('simulation-distance', '4')
 		Files.newBufferedWriter(path).withCloseable { settings.store(it, 'Written by mcdev') }
+		def eula = new Properties()
+		def file = game.resolve('eula.txt')
+		if (Files.exists(file)) Files.newBufferedReader(file).withCloseable { eula.load(it) }
+		if (eula.getProperty('eula') != 'true') {
+			throw new GradleException("mcdev: Minecraft's server only starts once you have accepted its EULA, https://aka.ms/MinecraftEULA. If you do, put eula=true in ${file}")
+		}
 	}
 }
 
@@ -210,6 +229,13 @@ def configure = { Project project ->
 	def render = asked('MCDEV_RENDER') ?: ''
 	if (!(render in ['', 'always', 'demand'])) throw new GradleException("mcdev: MCDEV_RENDER must be demand or always, not '${render}'")
 
+	def size = System.getenv('MCDEV_SIZE') ?: ''
+	if (!(size ==~ /(\d{3,4}x\d{3,4})?/)) throw new GradleException("mcdev: MCDEV_SIZE must be a width and height such as 1280x720, not '${size}'")
+	def terrain = System.getenv('MCDEV_TERRAIN') ?: null
+	if (terrain == 'normal' || terrain == 'flat') terrain += ' 0'
+	if (terrain != null && !(terrain ==~ /flat 0|normal -?\d{1,19}/)) throw new GradleException("mcdev: MCDEV_TERRAIN must be flat, normal or normal SEED, not '${terrain}'")
+	def fresh = asked('MCDEV_FRESH') in ['1', 'true']
+
 	def runs = project.extensions.getByName('loom').runs
 	['client', 'server'].each { kind ->
 		def config = runs.findByName(kind)
@@ -226,9 +252,10 @@ def configure = { Project project ->
 		if (kind == 'client' && render == 'demand') properties['mcdev.render'] = render
 		// A fixed offline name keeps the same player, and so the same inventory, across restarts.
 		def arguments = kind == 'client' && !argumentsOf(config).contains('--username') ? ['--username', 'mcdev'] : []
+		if (kind == 'client' && size) arguments += ['--width', size.split('x')[0], '--height', size.split('x')[1]]
 		setUp(project, config, new File(run, kind), properties, arguments)
 
-		def action = new PrepareRun(base: base.path, run: run.path, kind: kind, project: root, name: name, resources: resources, java: java)
+		def action = new PrepareRun(base: base.path, run: run.path, kind: kind, project: root, name: name, resources: resources, java: java, terrain: terrain, fresh: fresh)
 		def prepare = project.tasks.register("mcdevPrepare${kind.capitalize()}") { it.doLast(action) }
 		// Loom creates the game directory while configuring the launch, so claim it before that.
 		project.tasks.configureEach { if (it.name.startsWith('configure')) it.mustRunAfter(prepare) }

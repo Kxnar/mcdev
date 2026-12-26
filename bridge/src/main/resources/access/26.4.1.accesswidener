@@ -2,6 +2,7 @@ accessWidener	v2	official
 accessible	field	net/minecraft/world/item/ItemStack	item	Lnet/minecraft/core/Holder;
 accessible	field	net/minecraft/server/network/ServerGamePacketListenerImpl	awaitingPositionFromClient	Lnet/minecraft/world/phys/Vec3;
 accessible	field	net/minecraft/client/KeyMapping	key	Lcom/mojang/blaze3d/platform/InputConstants$Key;
+accessible	field	net/minecraft/client/KeyMapping	clickCount	I
 accessible	field	net/minecraft/client/MouseHandler	ignoreFirstMove	Z
 accessible	class	net/minecraft/client/MouseHandler$LastClick
 accessible	field	net/minecraft/client/MouseHandler	lastClick	Lnet/minecraft/client/MouseHandler$LastClick;
@@ -41,3 +42,5 @@ accessible	field	net/minecraft/client/sounds/SoundEngine	loaded	Z
 accessible	field	net/minecraft/client/sounds/SoundEngine	instanceToChannel	Ljava/util/Map;
 accessible	field	net/minecraft/client/sounds/WeighedSoundEvents	list	Ljava/util/List;
 accessible	field	net/minecraft/world/level/Level	soundSeedGenerator	Lnet/minecraft/util/RandomSource;
+accessible	field	net/minecraft/client/gui/screens/BackupConfirmScreen	onProceed	Lnet/minecraft/client/gui/screens/BackupConfirmScreen$Listener;
+accessible	field	net/minecraft/client/gui/Hud	isHidden	Z

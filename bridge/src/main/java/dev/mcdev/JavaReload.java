@@ -319,6 +319,8 @@ final class JavaReload {
 			if (change.nothing()) continue;
 			shape.addAll(change.shape());
 			stays.addAll(change.stays());
+			// A new field already says so.
+			if (change.stays().stream().noneMatch(note -> note.endsWith("objects that already existed")) && change.methods().stream().anyMatch(name -> name.startsWith("<init>"))) stays.add("objects of " + next.name + " that already exist were made by the old constructor");
 			impossible.addAll(change.impossible());
 			if (!change.methods().isEmpty()) {
 				JsonArray names = new JsonArray();
@@ -353,6 +355,9 @@ final class JavaReload {
 			}
 			swap(call, jvm, plain, mixins, intake, added, removed, shape, stays);
 			done = true;
+			List<String> replaced = Stream.of(plain.stream().map(next -> next.fresh.name), mixins.stream().map(next -> next.fresh.name), added.stream(), removed.stream()).flatMap(names -> names).distinct().toList();
+			// The command line looks for these words when it explains a crash.
+			if (!replaced.isEmpty()) Bridge.LOGGER.info("Java reload replaced {}", String.join(", ", replaced));
 		} finally {
 			if (!done) for (Path file : created) Files.deleteIfExists(file);
 		}

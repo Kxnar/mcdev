@@ -4,7 +4,7 @@ import hashlib, json, os, signal, subprocess, sys, time
 
 root = os.path.dirname(os.path.realpath(__file__))
 with open(os.path.join(root, "started"), "a") as log:
-    keys = ("MCDEV_RUN", "MCDEV_HEADLESS", "MCDEV_HIDDEN", "DISPLAY", "WAYLAND_DISPLAY")
+    keys = ("MCDEV_RUN", "MCDEV_HEADLESS", "MCDEV_HIDDEN", "DISPLAY", "WAYLAND_DISPLAY", "MCDEV_SIZE", "MCDEV_TERRAIN", "MCDEV_FRESH")
     log.write(json.dumps({"args": sys.argv[1:], "cwd": os.getcwd(), "env": {k: os.environ[k] for k in keys if k in os.environ}}) + "\n")
 mode = open(os.path.join(root, "mode")).read()
 print("> Task :compileJava", flush=True)

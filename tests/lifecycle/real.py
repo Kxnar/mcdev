@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Starts, looks at and stops a real Minecraft through nothing but stdio MCP.
+"""Starts, looks at and stops a real Minecraft, through stdio MCP and the command line.
 
 Needs MCDEV_HOME, a toolkit built with build.sh, and the Java that tests/fixture needs as JAVA_HOME. Games are
 headless and their worlds go to a new directory under ~/.cache, or into MCDEV_DIR if set. KEEP=1 leaves it there.
 Each check starts up to four games, one after the other. Names select checks.
 """
-import os, shutil, struct, subprocess, sys, tempfile, time, zlib
+import json, os, shutil, struct, subprocess, sys, tempfile, time, zlib
 
 from mcp import HERE, Server
 
@@ -173,7 +173,69 @@ def a_broken_mod_is_named_and_leaves_no_trap():
     works(lambda server: block(server)["id"] == "minecraft:diamond_block" or sys.exit("the world was lost"))
 
 
-CHECKS = [start_look_and_stop, killing_the_server_saves_the_world, a_game_from_a_shell_survives, a_broken_mod_is_named_and_leaves_no_trap]
+def cli(run, *args, code=0):
+    done = subprocess.run([os.path.join(HOME, "bin/mcdev"), *map(str, args)], cwd=FIXTURE, env={**os.environ, **ENV, "MCDEV_RUN": run}, capture_output=True, text=True)
+    assert done.returncode == code, (args, done.stdout[-3000:], done.stderr[-3000:])
+    return json.loads(done.stderr)["error"] if code else json.loads(done.stdout)
+
+
+def the_command_line_chooses_the_world():
+    slow = ("--wait", "--timeout", "15m")
+    state = cli("world", "start", *slow, "--terrain", "normal", "--seed", 42, "--size", "1280x720")["ready"]
+    assert state["terrain"] == "normal, seed 42", state
+    assert cli("world", "command", "seed")["feedback"] == ["Seed: [42]"]
+    picture = cli("world", "shot", "--out", os.path.join(BASE, "normal.png"))
+    assert (picture["width"], picture["height"]) == (1280, 720), picture
+    ground = cli("world", "state", "region", 0, -64, 0, 0, -50, 0)["palette"]
+    assert any(b.startswith("minecraft:deepslate") for b in ground), ground
+    reset = cli("world", "reset", "--timeout", "3m")
+    assert reset["terrain"] == "normal, seed 42" and reset["server"]["tick"] < 400, reset
+    cli("world", "stop")
+    # The same world without options, and no silent change of terrain.
+    assert cli("world", "start", *slow)["ready"]["terrain"] == "normal, seed 42"
+    cli("world", "stop")
+    error = cli("world", "start", *slow, "--terrain", "flat", code=1)
+    assert error["code"] == "startup_failed" and "--fresh" in str(error["detail"]["output"]), error
+    assert cli("world", "start", *slow, "--terrain", "flat", "--fresh")["ready"]["terrain"] == "flat"
+    cli("world", "stop")
+    gone()
+
+
+def a_crash_after_a_reload_is_explained():
+    cli("crash", "start", "--wait", "--timeout", "15m")
+    source = os.path.join(FIXTURE, "src/main/java/fixture/mixin/MinecraftServerMixin.java")
+    before = open(source).read()
+    line = "Fixture.counted += 1;"
+    assert line in before
+    try:
+        with open(source, "w") as file:
+            file.write(before.replace(line, line + ' if (Fixture.counted > 0) throw new IllegalStateException("fixture crashes on purpose");'))
+        subprocess.run([os.path.join(HOME, "bin/mcdev"), "reload", "java"], cwd=FIXTURE, env={**os.environ, **ENV, "MCDEV_RUN": "crash"}, capture_output=True)
+        time.sleep(1)
+        error = cli("crash", "setblock", 0, 65, 2, "stone", code=1)
+        assert error["code"] == "crashed" and "fixture crashes on purpose" in error["message"], error
+        assert "MinecraftServerMixin" in error["detail"]["last_java_reload"]["replaced"] and os.path.exists(error["detail"]["crash_report"]), error
+        gone()
+        assert cli("crash", "state", code=1)["code"] == "crashed"
+    finally:
+        with open(source, "w") as file:
+            file.write(before)
+    assert cli("crash", "start", "--wait", "--timeout", "15m")["ready"]["client"]["ready"]
+    cli("crash", "stop")
+    gone()
+
+
+def a_server_waits_for_its_licence():
+    """Only the user can accept Minecraft's EULA, so this ends where that is needed."""
+    error = cli("server", "start", "--server", "--wait", "--timeout", "15m", "--terrain", "normal", "--seed", -5, code=1)
+    assert error["code"] == "startup_failed" and "aka.ms/MinecraftEULA" in str(error["detail"]["output"]), error
+    run = next(os.path.join(BASE, "runs", d) for d in os.listdir(os.path.join(BASE, "runs")) if d.startswith("server-"))
+    settings = open(os.path.join(run, "server/server.properties")).read()
+    assert "level-seed=-5" in settings and "minecraft\\:normal" in settings and "generate-structures=true" in settings, settings
+    gone()
+
+
+CHECKS = [start_look_and_stop, killing_the_server_saves_the_world, a_game_from_a_shell_survives, a_broken_mod_is_named_and_leaves_no_trap, the_command_line_chooses_the_world, a_crash_after_a_reload_is_explained, a_server_waits_for_its_licence]
 try:
     for body in CHECKS:
         if len(sys.argv) < 2 or any(n in body.__name__ for n in sys.argv[1:]):

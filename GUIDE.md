@@ -34,15 +34,9 @@ From the repository root, build with Rust and JDK 25 on Linux. Set `JAVA_HOME` t
 ```sh
 ./build.sh
 export MCDEV_HOME="$PWD/dist"
+export PATH="$MCDEV_HOME/bin:$PATH"
 cd example
-MCDEV_HEADLESS=1 ./gradlew -I "$MCDEV_HOME/dev.gradle" runClient
-```
-
-In a second terminal, from the repository root, run the lamp test.
-
-```sh
-export PATH="$PWD/dist/bin:$PATH"
-cd example
+mcdev start
 mcdev wait ready
 mcdev test checks/lamp.mcdev
 mcdev stop
@@ -50,16 +44,11 @@ mcdev stop
 
 ## Use
 
-In a Fabric project you trust, start a client and leave it running:
+In a Fabric project you trust:
 
 ```sh
-./gradlew -I "$MCDEV_HOME/dev.gradle" runClient
-```
-
-From another shell in the same project:
-
-```sh
-mcdev wait ready
+mcdev start         # in the background, without a window or sound
+mcdev wait ready    # says at once if the build or the game fails
 mcdev setblock 0 65 2 minecraft:chest
 mcdev teleport 0.5 65 0.5
 mcdev interact 0 65 2
@@ -69,7 +58,19 @@ mcdev shot --out chest.png
 mcdev stop
 ```
 
-The first start creates a flat test world with grass at Y=64. Later starts reopen it. `MCDEV_RUN=name`, set for both Gradle and `mcdev`, gives a separate run with its own world.
+`mcdev start --window` shows the game. So does starting it yourself, which works just as well: `./gradlew -I "$MCDEV_HOME/dev.gradle" runClient`.
+
+The first start creates a flat test world with grass at Y=64. Later starts reopen it. `MCDEV_RUN=name` gives a separate run with its own world. If you start Gradle yourself, set it there too.
+
+| `mcdev start` | |
+|---|---|
+| `--wait` | Return only when the player can act, or when the launch failed |
+| `--terrain normal --seed 42` | Ordinary terrain with structures instead of the flat world. Only for a new world |
+| `--fresh` | Delete the run's world first |
+| `--size 1280x720` | Size of the picture, 854x480 otherwise |
+| `--server` | A [dedicated server](#dedicated-server) |
+
+`mcdev reset` replaces the world with a new one of the same kind in a few seconds, without restarting the game. Blocks, items, the player's position and camera poses are then as at the first start.
 
 Nothing changes by itself in that world: the clock, the weather and natural mob spawning are off. A mod that depends on one of them needs it turned on, which the world then remembers:
 
@@ -81,7 +82,33 @@ Nothing changes by itself in that world: the clock, the weather and natural mob 
 
 `mcdev command "time set night"` works either way.
 
-Results are JSON on stdout. Errors are JSON on stderr with a nonzero exit. `mcdev --help` lists every verb.
+Results are JSON on stdout. Errors are JSON on stderr with a nonzero exit, also for a mistyped command unless you are at a terminal. `mcdev --help` lists every verb.
+
+Several commands in one call are much faster than one each:
+
+```sh
+mcdev batch "interact 0 65 2" "wait screen minecraft:generic_9x3" tree "click slot 0 --revision {revision}"
+mcdev batch < scene.txt     # a line each
+```
+
+It prints a line of JSON for each and stops at the first that fails, or goes on with `--keep-going`. It understands everything that [test files](#repeatable-checks) do.
+
+### Finding things
+
+| To | Use |
+|---|---|
+| List entities | `state nearby 20 --type minecraft:pig`, also around a position with `--at X Y Z` |
+| Wait for time to pass | `wait ticks 40` |
+| Wait for anything a command can test | `wait until "if block 0 65 2 example:lamp[lit=true]" --ticks 100` |
+| Wait for a number | `wait until "data get block 0 65 2 Energy" --result 500.. --rate 200` |
+| See only some events | `events chat,death` |
+| Search the log | `logs --contains mymod --level warn` |
+| Run a command that a mod registers on the client | `command --client "example toggle"` |
+| Apply edits as you save them | `watch`, or `reload` for everything edited since the last time |
+| Check something again later | `test`, see [Repeatable checks](#repeatable-checks) |
+| Delete test worlds and recordings | `clean --apply --runs` |
+
+`wait until` tries the command every tick. One that starts with `if` or `unless` goes to `/execute`. After `--ticks` it fails with `not_met` and says what the command answered last. `--rate` runs the game faster meanwhile.
 
 ### MCP
 
@@ -91,23 +118,43 @@ Have the agent host start `mcdev mcp` over stdio with the project as its working
 { "mcpServers": { "mcdev": { "command": "/path/to/dist/bin/mcdev", "args": ["mcp"] } } }
 ```
 
-If the host starts it elsewhere, set `MCDEV_PROJECT` to the project. The tools are `mc_run`, `mc_state`, `mc_tree`, `mc_act`, `mc_world`, `mc_wait`, `mc_screenshot`, `mc_record`, `mc_trace` and `mc_reload`. The server can start before the game and answers `not_running` until there is one. `mc_run` starts one without a window and stops it again. See [Starting and stopping the game over MCP](docs/lifecycle.md).
+If the host starts it elsewhere, set `MCDEV_PROJECT` to the project. The tools are `mc_run`, `mc_state`, `mc_tree`, `mc_act`, `mc_world`, `mc_wait`, `mc_screenshot`, `mc_record`, `mc_trace`, `mc_reload` and `mc_batch`. The server can start before the game and answers `not_running` until there is one. `mc_run` starts one without a window and stops it again. See [Starting and stopping the game over MCP](docs/lifecycle.md).
+
+The names are the same as on the command line except for these:
+
+| Command line | MCP |
+|---|---|
+| `start`, `stop` | `mc_run` `start`, `stop` |
+| `state block 0 65 2`, `events`, `logs` | `mc_state` with `target` `block`, `events`, `logs` |
+| `--entity UUID`, `--hold shift` | `uuid`, `modifiers`. `entity` and `hold` work too |
+| `hotbar 2` | `mc_act` `key` with `key.hotbar.2` |
+| `command`, `teleport`, `setblock`, `give`, `seed`, `save`, `reset` | `mc_world` |
+| `pause`, `step 20`, `resume`, `tick rate 200 --for 400` | `mc_wait` with `for` `pause`, `step`, `resume`, `tick_rate` |
+| `shot --out`, `capture`, `camera pose X Y Z YAW PITCH`, `highlight` | `mc_screenshot` with `out`, or `action` `capture`, `pose` with `at`, `yaw`, `pitch`, `highlight` |
+| `reload`, `tweak ID VALUE` | `mc_reload` `changed`, `tweak_set` |
+| `batch`, `test`, `sheet`, `diff`, `snapshot` | `mc_batch` with `commands`, such as `["test checks/lamp.mcdev"]` |
+
+`watch` has no counterpart, because an MCP call has one answer. Call `mc_reload` `changed` after editing.
 
 ### Things worth knowing
 
 - Positions in `state`, `setblock` and `interact` are blocks. `teleport` takes exact coordinates.
 - Clicks need the `revision` from `tree`. A changed screen refuses them, so read `tree` again. They can name a slot, a widget, a part your mod names, or a point: `mcdev click slot 3 --revision 7`.
-- An action's reply says that input was sent. Read the state to see what it did.
+- An action's reply has `changed`: the screen, slots, items, text fields and events that are different two ticks later, or `false`. Something that a mod does later or keeps to itself does not show there. `handled_by` says that a mod took the click before Minecraft acted on it. `look` tells what is under the crosshair as `on_target`.
+- A command that found nothing to do, such as filling an area with what is already there, succeeds with `"changed": false`. `command_failed` means a mistake, or that it could not be done.
 - One change runs at a time. Others get `busy`. Reads and waits always run.
-- `wait ready` reports `screen_waiting` when the game asks something first, such as Fabric's warning about removed content. Use `tree` and `click` to answer it. It reports `world_failed` with the error from the log when the world could not load, for example because the mod's commands threw. Fix that, `mcdev stop` and start again. The world is kept.
+- `wait ready` reports `screen_waiting` when the game asks something first, such as Fabric's warning about removed content. Use `tree` and `click` to answer it. It reports `world_failed` with the error from the log when the world could not load, for example because the mod's commands threw. Fix that, `mcdev stop` and start again. The world is kept. It reports `startup_failed` with the end of the output as soon as `mcdev start` fails.
+- After a crash every command answers `crashed` with the exception and the crash report's path, and names the classes that `reload java` replaced before it, until you start the game again.
 - `close` closes whatever screen is open, and does nothing if none is. `key escape` would open the pause menu then.
 - While a menu that pauses the game is open, nothing in the world moves. `shot`, `capture` and `record` name the open `screen`, and add a `warning` if it paused the game.
 - `look --at 4 65 7` aims at that block, and `look --at 4.5 65.2 7.5` at exactly that point.
-- `reload assets ID` and `reload data ID` apply an edited texture, model, language file, recipe or tag from your source tree. New files, files the build changes and startup data answer `restart_required`. Several IDs share one reload: `mcdev reload assets ID ID`.
+- `reload assets ID` and `reload data ID` apply an edited texture, model, language file, recipe or tag from your source tree. New files, files the build changes and startup data answer `restart_required`. Several IDs share one reload: `mcdev reload assets ID ID`. Without an ID they take every file you edited since the last reload, and `mcdev reload` does that for Java, data and assets.
 - Files of a resource pack that your mod bundles under `resourcepacks/NAME/` reload the same way. Add `--pack NAME` if your mod or another of its packs has the same file. The pack must be in use.
 - `goto` finds its way around obstacles, up steps and down short drops, through what the client has loaded. `--via X Y Z` adds stops. `follow` walks straight.
 - `logs` reads the game's log and newest crash report from disk, so it also answers after a crash. Pass its `cursor` to `--after` for only what is new.
-- `events` include messages: chat, the action bar and titles.
+- `events` include messages: chat, the action bar and titles. `events chat` has only those.
+- `type TEXT --replace` replaces what a text field holds.
+- `look --over 1` and `camera pose … --over 3` move smoothly, for films.
 - `pause`, `step N` and `resume` control server ticks exactly. `tick rate 200 --for 400` runs ticks quickly and restores the rate.
 
 ### Changing Java while it runs
@@ -124,14 +171,14 @@ New classes that existing code starts to use are always fine. For the rest it de
 - **An ordinary Java** (`method bodies`) can only replace the bodies of existing methods. A new method, field or lambda, or a new mixin, answers `restart_required` with the reason, and nothing changes.
 - **JetBrains' Java** (`any change`) can also add and remove methods, fields, lambdas and mixins, and add interfaces. `"$MCDEV_HOME/get-jbr.sh" 21` fetches it if your game runs on Java 21 or older, and `get-jbr.sh 25` if on a later one, as Minecraft 26 does. Each is about 250 MB. From then on `dev.gradle` starts games with it. `MCDEV_JBR=0` goes back to your project's own Java for one run.
 
-With JetBrains' Java, a new static field gets its initial value, but a new field in objects that already exist is 0, `false` or `null`. The answer lists these under `not_applied`. A new mixin must be listed in its `mixins.json` first. A removed interface stays until the next start. New enum constants and another superclass still need a restart. Each reload stops the game for a quarter of a second, or a few seconds when a class with many subclasses such as `Entity` changes shape. On Java 25 it also turns off an optimisation of the virtual machine that is not safe with reloads yet, so measure final performance with `MCDEV_JBR=0`.
+With JetBrains' Java, a new static field gets its initial value, but a new field in objects that already exist is 0, `false` or `null`, and a changed constructor does not run again for them. An array that the new code expects to be larger is still the old size, which can crash the game. The answer lists these under `not_applied`. `mcdev reset` makes a new world with new objects. A new mixin must be listed in its `mixins.json` first. A removed interface stays until the next start. New enum constants and another superclass still need a restart. Each reload stops the game for a quarter of a second, or a few seconds when a class with many subclasses such as `Entity` changes shape. On Java 25 it also turns off an optimisation of the virtual machine that is not safe with reloads yet, so measure final performance with `MCDEV_JBR=0`.
 
 Code that already ran, such as `onInitialize` or a static initialiser, does not run again on either. That includes registering blocks and items. Kotlin and annotation processors need `./gradlew classes` first, then `mcdev reload java` loads the result.
 
 ### Pictures and video
 
 ```sh
-mcdev shot --no-hud --out world.png        # without the HUD and screens
+mcdev shot --no-hud --out world.png        # without the HUD, screens, hand and block outline
 mcdev shot --stage ui --out ui.png         # only those, on a transparent background
 mcdev record out.mp4 --seconds 5           # or: record start out.mp4 … record stop
 mcdev record out.mp4 --seconds 5 --fixed   # exactly 1/60 s of game per frame
@@ -141,7 +188,7 @@ mcdev diff before.png after.png --out changed.png
 mcdev snapshot kiln --update               # keep snapshots/kiln.png, then compare with it
 ```
 
-Video needs ffmpeg. `--fixed` moves the server and the client by the same step before each frame, so a slow computer still gives smooth video. `--stage ui` draws the interface over black and then over white to find what is transparent, so something that moves between those two frames leaves a trace.
+Video needs ffmpeg. It has the sound that the player hears, and the reply says how loud that is, or that it is `silent`. `--no-sound` leaves it out. Sound cannot be recorded from a game with a window, which plays it for you instead. `--fixed` moves the server and the client by the same step before each frame, so a slow computer still gives smooth video. `--stage ui` draws the interface over black and then over white to find what is transparent, so something that moves between those two frames leaves a trace.
 
 To get the same film twice, add a seed, and start from the same scene:
 
@@ -191,7 +238,9 @@ fails not_found state recipe example:none
 
 - `expect PATH` looks into the last result, with `==`, `!=`, `<`, `<=`, `>`, `>=` or `contains` and a value. `expect no PATH` wants nothing there.
 - `{path}` puts a value from the last result into a command. `{revision}` is always the newest one, and `let NAME = PATH` remembers any other.
-- `fails CODE command` wants that error. `try command` accepts any refusal, for example from clearing an empty area.
+- `fails CODE command` wants that error. `try command` accepts any refusal, and the result lists what it let pass under `ignored`.
+- Words are split as in a shell. In double quotes `\"` is a quote, as in `command "tellraw @s {\"text\":\"hi\"}"`. Single quotes take everything as it is.
+- `mcdev test --fresh` resets the world before each file, so that nothing from an earlier one is left.
 
 ### Exposing values to `tweak`
 
@@ -240,13 +289,13 @@ mcdev clean --apply --runs   # also this project's test worlds, logs and recordi
 
 ### Without a display
 
-On Linux the client also runs on a machine with no screen, such as a build server or over SSH. With neither `DISPLAY` nor `WAYLAND_DISPLAY` set this happens by itself. On a desktop, ask for it:
+On Linux the client also runs on a machine with no screen, such as a build server or over SSH. `mcdev start` always does this unless you ask for a window. If you start Gradle yourself, it happens when neither `DISPLAY` nor `WAYLAND_DISPLAY` is set, or when you ask for it:
 
 ```sh
 MCDEV_HEADLESS=1 ./gradlew -I "$MCDEV_HOME/dev.gradle" runClient
 ```
 
-Everything works as with a window, including pictures and input. Nothing is heard, but `mcdev state sounds` still tells what plays. It draws on the graphics card if there is one and needs Mesa's drivers. Others have not been tried.
+Everything works as with a window, including pictures and input. Nothing is heard, but recordings have the sound and `mcdev state sounds` tells what plays. It draws on the graphics card if there is one and needs Mesa's drivers. Others have not been tried.
 
 `MCDEV_HIDDEN=1` instead connects to your display and keeps the window hidden.
 
@@ -256,10 +305,10 @@ Everything works as with a window, including pictures and input. Nothing is hear
 
 ```sh
 export MCDEV_RUN=server
-./gradlew -I "$MCDEV_HOME/dev.gradle" runServer
+mcdev start --server      # or ./gradlew -I "$MCDEV_HOME/dev.gradle" runServer
 ```
 
-The first start stops and names the `eula.txt` to edit if you accept Minecraft's EULA. The server is configured for 127.0.0.1 only. Anything that needs a screen answers `client_required`.
+The first start stops and names the `eula.txt` to edit if you accept Minecraft's EULA. The server is configured for 127.0.0.1 only. Anything that needs a screen or a player answers `client_required` or `player_required`. mcdev cannot connect a client to it, or a second player to a client's world.
 
 ### Testing the built JAR
 
@@ -267,12 +316,14 @@ The first start stops and names the `eula.txt` to edit if you accept Minecraft's
 
 ## Tests
 
-`cargo test` in `cli/` needs no game. `tests/smoke.py` drives a small mod in `tests/fixture` through everything above. Start it with the version to test, then run the script from another shell:
+`cargo test` in `cli/` needs no game. `tests/smoke.py` drives a small mod in `tests/fixture` through everything above. Start it with the version to test, then run the script:
 
 ```sh
 cd tests/fixture
-MCDEV_HEADLESS=1 MCDEV_RUN=v1_20_1 ./gradlew -I "$MCDEV_HOME/dev.gradle" -Pminecraft_version=1.20.1 runClient
-MCDEV_RUN=v1_20_1 ../smoke.py
+export MCDEV_RUN=v1_20_1 ORG_GRADLE_PROJECT_minecraft_version=1.20.1
+mcdev start --wait
+../smoke.py
+mcdev stop
 ```
 
 ## Showcase

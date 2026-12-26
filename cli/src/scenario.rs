@@ -1,6 +1,6 @@
 //! Runs files of mcdev commands with expectations, one step a line.
 
-use crate::link::Error;
+use crate::link::{Cancel, Error};
 use crate::run::Run;
 use crate::{Output, logs, request, usage};
 use serde_json::{Value, json};
@@ -9,13 +9,17 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-/// Splits a line like a shell does, without anything a shell would expand.
+/// Splits a line like a shell does, without anything a shell would expand. A backslash takes the next character as it
+/// is, but between double quotes only a quote or another backslash, and between single quotes nothing.
 fn words(line: &str) -> Result<Vec<String>, Error> {
     let mut out = vec![];
     let mut word: Option<String> = None;
     let mut quote = None;
-    for c in line.chars() {
+    let mut chars = line.chars().peekable();
+    while let Some(c) = chars.next() {
         match (quote, c) {
+            (Some('"'), '\\') if chars.peek().is_some_and(|next| ['"', '\\'].contains(next)) => word.get_or_insert_default().extend(chars.next()),
+            (None, '\\') => word.get_or_insert_default().push(chars.next().ok_or_else(|| usage("nothing follows the last backslash"))?),
             (Some(q), _) if c == q => quote = None,
             (Some(_), _) => word.get_or_insert_default().push(c),
             (None, '"' | '\'') => {
@@ -113,16 +117,25 @@ impl Memory {
     }
 }
 
-fn step(run: &Run, memory: &mut Memory, line: &str) -> Result<(), Error> {
+/// What a line did besides succeeding.
+enum Done {
+    /// An empty line, an expectation or a name.
+    Nothing,
+    Result(Value),
+    /// The error that `try` let pass.
+    Ignored(Error),
+}
+
+fn step(run: &Run, memory: &mut Memory, line: &str, cancel: &Cancel) -> Result<Done, Error> {
     let raw = words(line)?;
     match raw.first().map(String::as_str) {
-        None => return Ok(()),
+        None => return Ok(Done::Nothing),
         Some("expect") => {
             let mut filled = raw[1..].to_vec();
             for word in filled.iter_mut() {
                 *word = memory.fill(word)?;
             }
-            return memory.expect(&filled);
+            return memory.expect(&filled).map(|()| Done::Nothing);
         }
         Some("let") => {
             let [_, name, equals, path] = &raw[..] else { return Err(usage("expected: let NAME = PATH")) };
@@ -131,7 +144,7 @@ fn step(run: &Run, memory: &mut Memory, line: &str) -> Result<(), Error> {
             }
             let value = memory.get(path).cloned().ok_or_else(|| usage(format!("the last result has no {path}")))?;
             memory.names.insert(name.clone(), value);
-            return Ok(());
+            return Ok(Done::Nothing);
         }
         _ => {}
     }
@@ -141,21 +154,61 @@ fn step(run: &Run, memory: &mut Memory, line: &str) -> Result<(), Error> {
         [first, rest @ ..] if first == "try" => (None, true, rest),
         all => (None, false, all),
     };
-    let result = crate::parse(command).and_then(|cli| crate::run_verb(run, cli)).and_then(|output| match output {
+    let result = crate::parse(command).and_then(|cli| crate::run_verb(run, cli.within()?, cancel)).and_then(|output| match output {
         Output::Json(value) => Ok(value),
         Output::Png(_) => Err(usage("in a file, shot needs --out FILE")),
         Output::None => Ok(Value::Null),
     });
     match (refusal, result) {
-        (None, Ok(value)) => memory.learn(value),
+        (None, Ok(value)) => {
+            memory.learn(value.clone());
+            Ok(Done::Result(value))
+        }
         // Only what the game answered may be ignored. A typo or a dead game still counts.
-        (None, Err(error)) if optional && !["bad_request", "not_running", "connection_lost"].contains(&error.code.as_str()) => memory.learn(json!({"error": error})),
-        (None, Err(error)) => return Err(error),
-        (Some(code), Err(error)) if error.code == *code => memory.learn(json!({"error": error})),
-        (Some(code), Err(error)) => return Err(Error { code: "expectation_failed".into(), message: format!("expected {code}, got {}: {}", error.code, error.message), detail: error.detail }),
-        (Some(code), Ok(value)) => return Err(Error { code: "expectation_failed".into(), message: format!("expected {code}, but it worked"), detail: Some(value) }),
+        (None, Err(error)) if optional && !["bad_request", "not_running", "connection_lost", "crashed", "startup_failed"].contains(&error.code.as_str()) => {
+            memory.learn(json!({"error": error}));
+            Ok(Done::Ignored(error))
+        }
+        (None, Err(error)) => Err(error),
+        (Some(code), Err(error)) if error.code == *code => {
+            let value = json!({"error": error});
+            memory.learn(value.clone());
+            Ok(Done::Result(value))
+        }
+        (Some(code), Err(error)) => Err(Error { code: "expectation_failed".into(), message: format!("expected {code}, got {}: {}", error.code, error.message), detail: error.detail }),
+        (Some(code), Ok(value)) => Err(Error { code: "expectation_failed".into(), message: format!("expected {code}, but it worked"), detail: Some(value) }),
     }
-    Ok(())
+}
+
+fn reset(run: &Run, cancel: &Cancel) -> Result<(), Error> {
+    let request = request::Request::World(request::World { action: Some(request::WorldAction::Reset), ..Default::default() });
+    crate::dispatch(run, &request, cancel).map(|_| ())
+}
+
+/// Runs lines one after the other and reports each one's result. Returns how many failed.
+pub fn batch(run: &Run, lines: &[String], fresh: bool, keep_going: bool, cancel: &Cancel, mut report: impl FnMut(Value)) -> Result<usize, Error> {
+    if fresh {
+        reset(run, cancel)?;
+    }
+    let mut memory = Memory::default();
+    let mut failures = 0;
+    for line in lines {
+        let (key, value) = match step(run, &mut memory, line, cancel) {
+            Ok(Done::Nothing) if words(line).is_ok_and(|w| w.is_empty()) => continue,
+            Ok(Done::Nothing) => ("ok", json!(true)),
+            Ok(Done::Result(value)) => ("result", value),
+            Ok(Done::Ignored(error)) => ("ignored", json!(error)),
+            Err(error) => {
+                failures += 1;
+                ("error", json!(error))
+            }
+        };
+        report(json!({"step": line.trim(), key: value}));
+        if key == "error" && !keep_going || cancel.is_cancelled() {
+            break;
+        }
+    }
+    Ok(failures)
 }
 
 /// What the game looked like when a step failed.
@@ -179,8 +232,8 @@ fn evidence(run: &Run, file: &Path, since: Option<String>) -> Value {
     out
 }
 
-/// Runs each file to its first failure. Returns how many failed.
-pub fn test(run: &Run, files: &[PathBuf], report: impl Fn(&Value)) -> Result<usize, Error> {
+/// Runs each file to its first failure, with `fresh` in a new world. Returns how many failed.
+pub fn test(run: &Run, files: &[PathBuf], fresh: bool, cancel: &Cancel, mut report: impl FnMut(&Value)) -> Result<usize, Error> {
     let mut failures = 0;
     for file in files {
         let text = fs::read_to_string(file).map_err(|e| usage(format!("{}: {e}", file.display())))?;
@@ -189,9 +242,17 @@ pub fn test(run: &Run, files: &[PathBuf], report: impl Fn(&Value)) -> Result<usi
         let mut memory = Memory::default();
         let mut steps = 0;
         let mut failure = None;
+        let mut ignored = vec![];
+        if fresh {
+            reset(run, cancel)?;
+        }
         for (number, line) in text.lines().enumerate() {
-            match step(run, &mut memory, line) {
-                Ok(()) => steps += usize::from(!line.trim().is_empty() && !line.trim().starts_with('#')),
+            let done = step(run, &mut memory, line, cancel);
+            if let Ok(Done::Ignored(error)) = &done {
+                ignored.push(json!({"line": number + 1, "step": line.trim(), "error": error}));
+            }
+            match done {
+                Ok(_) => steps += usize::from(!line.trim().is_empty() && !line.trim().starts_with('#')),
                 Err(error) => {
                     failure = Some(json!({"line": number + 1, "step": line.trim(), "error": error}));
                     break;
@@ -199,6 +260,9 @@ pub fn test(run: &Run, files: &[PathBuf], report: impl Fn(&Value)) -> Result<usi
             }
         }
         let mut result = json!({"file": file, "passed": failure.is_none(), "steps": steps, "elapsed_ms": begun.elapsed().as_millis() as u64});
+        if !ignored.is_empty() {
+            result["ignored"] = json!(ignored);
+        }
         if let Some(mut failure) = failure {
             failures += 1;
             if let (Value::Object(into), Value::Object(from)) = (&mut failure, evidence(run, file, since)) {
@@ -221,6 +285,9 @@ mod tests {
         assert_eq!(words("command give @s stone#1").unwrap(), ["command", "give", "@s", "stone#1"]);
         assert!(words("  # only a comment").unwrap().is_empty());
         assert!(words("type 'open").is_err());
+        assert_eq!(words(r#"command "tellraw @s {\"text\":\"a \\\\ b\"}""#).unwrap(), ["command", r#"tellraw @s {"text":"a \\ b"}"#]);
+        assert_eq!(words(r#"type "C:\dir" 'a\"b' two\ words \#1"#).unwrap(), ["type", r"C:\dir", r#"a\"b"#, "two words", "#1"]);
+        assert!(words(r"type \").is_err());
     }
 
     #[test]

@@ -1,12 +1,12 @@
 //! Recordings. The game sends raw frames and ffmpeg encodes them, in a process of its own so that a
 //! recording can start with one command and end with another.
 
-use crate::link::{self, Cancel, Error};
+use crate::link::{self, Cancel, Error, Part};
 use crate::request::{Record, RecordAction, Request, Stage};
 use crate::run::Run;
 use serde_json::{Value, json};
-use std::fs;
-use std::io::{self, Write};
+use std::fs::{self, File};
+use std::io::{self, BufWriter, Write};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -84,17 +84,105 @@ impl Encoder {
     }
 }
 
+/// Samples a second, each two channels of 16 bits.
+const RATE: u64 = 48_000;
+
+/// The sound of a recording, which joins the video when both are complete.
+struct Sound {
+    path: PathBuf,
+    file: BufWriter<File>,
+    samples: u64,
+    peak: u32,
+    squares: f64,
+}
+
+impl Sound {
+    fn new(out: &Path) -> io::Result<Sound> {
+        let path = beside(out, "pcm");
+        Ok(Sound { file: BufWriter::new(File::create(&path)?), path, samples: 0, peak: 0, squares: 0.0 })
+    }
+
+    fn put(&mut self, pcm: &[u8]) -> io::Result<()> {
+        for sample in pcm.chunks_exact(2) {
+            let value = i16::from_le_bytes([sample[0], sample[1]]);
+            self.peak = self.peak.max(u32::from(value.unsigned_abs()));
+            self.squares += f64::from(value) * f64::from(value);
+        }
+        self.samples += pcm.len() as u64 / 4;
+        self.file.write_all(pcm)
+    }
+
+    /// How loud it is, in decibels below the loudest a file can hold.
+    fn levels(&self) -> Value {
+        // OpenAL adds the faintest noise to silence.
+        if self.peak <= 2 {
+            return json!({"silent": true});
+        }
+        let decibels = |level: f64| (200.0 * (level / 32768.0).log10()).round() / 10.0;
+        let mut out = json!({"peak_db": decibels(f64::from(self.peak)), "mean_db": decibels((self.squares / (self.samples * 2) as f64).sqrt())});
+        if self.peak >= 32767 {
+            out["clipped"] = json!(true);
+        }
+        out
+    }
+
+    /// Joins it to the finished video, exactly as long as that is.
+    fn join(mut self, video: &Path, seconds: f64) -> Result<Value, Error> {
+        let failed = |text: String| Error::new("encode_failed", format!("the sound could not be added: {}", text.trim()));
+        self.file.flush().map_err(|e| failed(e.to_string()))?;
+        let extension = video.extension().unwrap_or_default().to_string_lossy().into_owned();
+        let joined = beside(video, &extension);
+        let codec = if extension == "webm" { "libopus" } else { "aac" };
+        let mut command = ffmpeg();
+        command.arg("-i").arg(video).args(["-f", "s16le", "-ar", &RATE.to_string(), "-ac", "2", "-i"]).arg(&self.path);
+        command.args(["-map", "0:v", "-map", "1:a", "-c:v", "copy", "-c:a", codec, "-b:a", "192k", "-af", "apad", "-t", &format!("{seconds:.6}")]);
+        if extension == "mp4" {
+            command.args(["-movflags", "+faststart"]);
+        }
+        let done = command.arg(&joined).output().map_err(no_ffmpeg)?;
+        if !done.status.success() {
+            let _ = fs::remove_file(&joined);
+            return Err(failed(String::from_utf8_lossy(&done.stderr).into()));
+        }
+        fs::rename(&joined, video).map_err(|e| failed(e.to_string()))?;
+        Ok(self.levels())
+    }
+}
+
+impl Drop for Sound {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.path);
+    }
+}
+
+/// A hidden name for something temporary next to a file.
+fn beside(out: &Path, extension: &str) -> PathBuf {
+    out.with_file_name(format!(".{}.{}.{extension}", out.file_name().unwrap_or_default().to_string_lossy(), std::process::id()))
+}
+
 /// Runs one recording from start to end.
 fn run_recording(run: &Run, record: &Record, out: &Path, mut begun: impl FnMut()) -> Result<Value, Error> {
     let game = Record { action: Some(RecordAction::Record), ..record.clone() };
     let mut encoder: Option<Encoder> = None;
     let alpha = record.stage == Some(Stage::Ui);
-    let result = link::stream(run, &Request::Record(game), &Cancel::default(), |about, index, pixels| {
-        if encoder.is_none() {
-            encoder = Some(Encoder::start(out, about, alpha)?);
-            begun();
+    let mut sound: Option<Sound> = None;
+    let mut fps = 60.0;
+    let result = link::stream(run, &Request::Record(game), &Cancel::default(), |part| match part {
+        Part::Raw(about, index, pixels) => {
+            if encoder.is_none() {
+                encoder = Some(Encoder::start(out, about, alpha)?);
+                fps = about["fps"].as_f64().unwrap_or(fps);
+                begun();
+            }
+            encoder.as_mut().unwrap().put(index, pixels)
         }
-        encoder.as_mut().unwrap().put(index, pixels)
+        Part::Sound(pcm) => {
+            if sound.is_none() {
+                sound = Some(Sound::new(out)?);
+            }
+            sound.as_mut().unwrap().put(&pcm)
+        }
+        Part::Png(..) => Err(io::Error::other("unexpected image")),
     });
     if let (Some(encoder), Ok(result)) = (&mut encoder, &result) {
         // If this fails, ffmpeg has ended and finishing says why.
@@ -106,6 +194,9 @@ fn run_recording(run: &Run, record: &Record, out: &Path, mut begun: impl FnMut()
     let frames = encoded.ok_or_else(|| Error::new("no_frames", "the game drew no frame to record"))?;
     result["file"] = json!(out);
     result["frames"] = json!(frames);
+    if let Some(sound) = sound {
+        result["sound"] = sound.join(out, frames as f64 / fps)?;
+    }
     Ok(result)
 }
 
@@ -208,10 +299,12 @@ fn stop(run: &Run, record: &Record) -> Result<Value, Error> {
         }
     }
     let deadline = Instant::now() + Duration::from_millis(record.timeout_ms.unwrap_or(60_000));
-    let status = outcome(run, pid, deadline, "recording", || !alive(pid))?;
-    // Each result is told once.
-    let _ = fs::remove_file(status_file(run));
-    Ok(status["result"].clone())
+    let ended = outcome(run, pid, deadline, "recording", || !alive(pid));
+    // Each result is told once, a failure too.
+    if !matches!(&ended, Err(e) if e.code == "timeout" && alive(pid)) {
+        let _ = fs::remove_file(status_file(run));
+    }
+    Ok(ended?["result"].clone())
 }
 
 pub fn record(run: &Run, record: &Record) -> Result<Value, Error> {
@@ -321,6 +414,16 @@ fn frames(input: &Path, out: &Path, tiles: Option<(u32, u32)>, width: u32) -> Re
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn loudness_is_measured() {
+        let mut sound = Sound::new(&std::env::temp_dir().join(format!("mcdev-loudness-{}.mp4", std::process::id()))).unwrap();
+        assert_eq!(sound.levels(), json!({"silent": true}));
+        sound.put(&[0x00, 0x40, 0x00, 0xc0].repeat(100)).unwrap();
+        assert_eq!(sound.levels(), json!({"peak_db": -6.0, "mean_db": -6.0}));
+        sound.put(&[0xff, 0x7f, 0, 0]).unwrap();
+        assert_eq!(sound.levels()["clipped"], true);
+    }
 
     #[test]
     fn pictures_need_a_named_output() {

@@ -2,8 +2,8 @@
 
 use crate::link::{Cancel, Error, Images};
 use crate::lifecycle::Launches;
-use crate::logs;
-use crate::request::{Request, tools};
+use crate::request::{Batch, Request, Shot, tools};
+use crate::scenario;
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::io::{self, BufRead, Write};
@@ -14,10 +14,12 @@ const VERSIONS: [&str; 4] = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-
 const INSTRUCTIONS: &str = "Drives a Minecraft client started from this Fabric checkout. Call mc_run \
 {\"action\":\"start\",\"name\":\"...\"} to start one without a window or sound in its own test world, then mc_wait \
 {\"for\":\"ready\"}, and mc_run {\"action\":\"stop\"} when done. A first start can take minutes. A game that the user or a shell \
-started with `./gradlew -I \"$MCDEV_HOME/dev.gradle\" runClient` (or runServer) works too, and shows a window if the user wants to \
+started with `mcdev start` or `./gradlew -I \"$MCDEV_HOME/dev.gradle\" runClient` (or runServer) works too, and shows a window if the user wants to \
 watch. mc_run never stops that one. Calls act on a private test world. Reads show the server unless side is client. Screen actions \
-need the revision from mc_tree. mc_state {\"target\":\"logs\"} has the game's log, and {\"target\":\"sounds\"} what can be heard. \
-After editing resources, data or Java, call mc_reload. Only if it answers restart_required, or for code that already ran such \
+need the revision from mc_tree. For more than a few steps use mc_batch, which runs mcdev commands in one call, also test files: \
+{\"commands\":[\"interact 0 65 2\",\"wait screen minecraft:generic_9x3\",\"tree\",\"click slot 0 --revision {revision}\"]}. To wait for \
+time or any condition: mc_wait ticks and until. mc_state {\"target\":\"logs\"} has the game's log, and {\"target\":\"sounds\"} what can be heard. \
+After editing resources, data or Java, call mc_reload, with changed for everything edited. Only if it answers restart_required, or for code that already ran such \
 as registering a block or item, stop the game and start it again.";
 
 fn base64(bytes: &[u8]) -> String {
@@ -44,9 +46,26 @@ fn call(launches: &Launches, params: &Value, cancel: &Cancel) -> Result<Vec<Valu
     if name == "mc_run" {
         return launches.handle(args, cancel).map(|status| vec![json!({"type": "text", "text": status.to_string()})]);
     }
+    if name == "mc_batch" {
+        let batch: Batch = serde_json::from_value(args).map_err(|e| Error::new("bad_request", e.to_string()))?;
+        let lines = batch.commands.filter(|c| !c.is_empty()).ok_or_else(|| Error::new("bad_request", "commands is required"))?;
+        let mut steps = vec![];
+        let failed = scenario::batch(&launches.run()?, &lines, batch.fresh == Some(true), batch.keep_going == Some(true), cancel, |step| steps.push(step))?;
+        if failed > 0 {
+            let message = format!("{failed} of {} commands failed", lines.len());
+            return Err(Error { code: "batch_failed".into(), message, detail: Some(json!({"steps": steps, "not_run": lines.len().saturating_sub(steps.len())})) });
+        }
+        return Ok(vec![json!({"type": "text", "text": json!({"steps": steps}).to_string()})]);
+    }
     let request = Request::from_tool(name, args).map_err(|e| Error::new("bad_request", e))?;
     let run = launches.run()?;
-    let (result, images) = if request.is_wait_ready() { (launches.wait_ready(&run, &request, cancel).map_err(|e| logs::explain(&run, e))?, Images::None) } else { crate::dispatch(&run, &request, cancel)? };
+    let (mut result, mut images) = crate::dispatch(&run, &request, cancel)?;
+    if let (Request::Shot(Shot { out: Some(out), .. }), Images::One(png)) = (&request, &images) {
+        let file = run.root.join(out);
+        std::fs::write(&file, png).map_err(|e| Error::new("write_failed", format!("{}: {e}", file.display())))?;
+        result["file"] = json!(file);
+        images = Images::None;
+    }
     let mut content = vec![json!({"type": "text", "text": result.to_string()})];
     if let Images::One(png) = images {
         content.insert(0, json!({"type": "image", "data": base64(&png), "mimeType": "image/png"}));

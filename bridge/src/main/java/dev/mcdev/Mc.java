@@ -204,6 +204,23 @@ public final class Mc {
 		*///?}
 	}
 
+	/** Fails if Minecraft cannot read this command. */
+	static void requireValid(MinecraftServer server, String command) {
+		CommandSourceStack source = owner(server.createCommandSourceStack(), (success, result) -> {
+		});
+		String text = command.startsWith("/") ? command.substring(1) : command;
+		try {
+			//? if >=26.4 {
+			server.getCommands().parseBox().parse(text, net.minecraft.commands.ParseContext.of(source)).unpack();
+			//?} else {
+			/*var wrong = net.minecraft.commands.Commands.getParseException(server.getCommands().getDispatcher().parse(text, source));
+			if (wrong != null) throw wrong;
+			*///?}
+		} catch (com.mojang.brigadier.exceptions.CommandSyntaxException e) {
+			throw new Failure("command_failed", e.getMessage());
+		}
+	}
+
 	static CommandSourceStack owner(CommandSourceStack source, java.util.function.BiConsumer<Boolean, Integer> result) {
 		//? if >=1.21.11 {
 		return source.withPermission(LevelBasedPermissionSet.OWNER).withCallback(result::accept);

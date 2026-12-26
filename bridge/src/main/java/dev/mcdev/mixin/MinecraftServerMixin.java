@@ -2,6 +2,7 @@ package dev.mcdev.mixin;
 
 import com.llamalad7.mixinextras.injector.ModifyExpressionValue;
 import com.llamalad7.mixinextras.injector.ModifyReturnValue;
+import dev.mcdev.GameClock;
 import dev.mcdev.Trace;
 import dev.mcdev.World;
 import net.minecraft.server.MinecraftServer;
@@ -39,6 +40,12 @@ abstract class MinecraftServerMixin {
 	@Inject(method = "tickServer", at = @At("RETURN"))
 	private void mcdev$endWork(CallbackInfo info) {
 		World.endWork();
+	}
+
+	/** Chunks being unloaded can use up a tick's spare time by trying again and again. With a held clock that would never end. */
+	@ModifyReturnValue(method = "haveTime", at = @At("RETURN"))
+	private boolean mcdev$haveTime(boolean original) {
+		return original && !(GameClock.held() && World.workedLong());
 	}
 
 	//? if >=1.21.11 {

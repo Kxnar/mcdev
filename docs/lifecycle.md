@@ -1,5 +1,7 @@
 # Starting and stopping the game over MCP
 
+This is about agents that have only MCP. With a shell, `mcdev start`, `mcdev wait ready` and `mcdev stop` do the same, and a game started that way goes on until `mcdev stop`.
+
 An agent that has only MCP can start the project's own client, use it and stop it. Configure `mcdev mcp` as described in the [guide](../GUIDE.md#mcp), then:
 
 ```
@@ -22,6 +24,8 @@ The client always runs [without a display](../GUIDE.md#without-a-display), so th
 
 `name` is a run, like `MCDEV_RUN`: 1 to 24 letters, digits, `-` or `_`, with a test world, log and options of its own. Starting a name again later reopens its world. Without `name`, `mc_run` uses the run in use. That is the one last started or selected here, or else `MCDEV_RUN` or `dev`. A server can start several runs, and `also_started` lists the others.
 
+`start` also takes `size`, `terrain`, `seed`, `fresh` and `server`, which are the [options of `mcdev start`](../GUIDE.md#use).
+
 `timeout_ms` limits how long `stop` waits, 2 minutes by default. After a timeout the game is still being stopped, and calling `stop` again waits for it.
 
 ## Status
@@ -39,7 +43,7 @@ The client always runs [without a display](../GUIDE.md#without-a-display), so th
 
 `owner` is `this_server`, `another_server` for a game that another MCP server started, `external` for one that `mc_run` did not start, or `none`.
 
-`mc_wait` `ready` answers `startup_failed` with the same details as soon as a launch has failed. It answers `timeout` if the game is still starting, which a first start with its downloads can take minutes to do. The launch goes on, so wait again. It answers `world_failed` with the error from the log if the game started but its test world did not load. That game goes on running, so `stop` it, fix the error and start again. After a crash, `mc_state` `{"target": "logs"}` still reads the game's log and crash report.
+`mc_wait` `ready` answers `startup_failed` with the same details as soon as a launch has failed. It answers `timeout` if the game is still starting, which a first start with its downloads can take minutes to do. The launch goes on, so wait again. It answers `world_failed` with the error from the log if the game started but its test world did not load. That game goes on running, so `stop` it, fix the error and start again. After a crash, every tool answers `crashed` with the exception, and `mc_state` `{"target": "logs"}` still reads the game's log and crash report.
 
 A stopped launch has the game's own reply under `game`. If the game did not react, it is ended without saving, with `forced` and `stop_error`.
 
@@ -51,7 +55,7 @@ Always this, in the project's root:
 MCDEV_HEADLESS=1 ./gradlew --no-daemon --no-configuration-cache --console=plain -I "$MCDEV_HOME/dev.gradle" runClient
 ```
 
-A request can choose the action, the name and the timeout. It cannot add tasks, arguments, JVM options or environment variables, and unknown fields are refused. It does run the project's own build, so use it only on projects you trust.
+With `server` it is `runServer`. The other options become `MCDEV_SIZE`, `MCDEV_TERRAIN` and `MCDEV_FRESH`, which `dev.gradle` checks again. A request cannot add tasks, arguments, JVM options or environment variables, and unknown fields are refused. It does run the project's own build, so use it only on projects you trust.
 
 `MCDEV_HOME` and `JAVA_HOME` come from the MCP server's environment. Set them in the host's configuration if needed. Without `MCDEV_HOME`, the directory above the executable's `bin/` is used. If a project has several modules with `runClient`, Gradle would start them all, and only the first gets the run.
 
@@ -70,4 +74,4 @@ tests/lifecycle/fake.py   # who may start and stop what, with stand-ins for Grad
 tests/lifecycle/real.py   # a real Minecraft from tests/fixture, with a screenshot
 ```
 
-Both talk to a real `mcdev mcp` over stdio. The second needs `MCDEV_HOME` and `JAVA_HOME`.
+Both talk to a real `mcdev mcp` over stdio, and to the command line. The second needs `MCDEV_HOME` and `JAVA_HOME`.

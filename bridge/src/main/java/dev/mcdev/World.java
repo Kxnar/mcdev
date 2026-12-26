@@ -112,6 +112,11 @@ public final class World {
 		working = false;
 	}
 
+	/** Whether the tick under way took longer than one should. */
+	public static boolean workedLong() {
+		return working && System.nanoTime() - tickStarted > 50_000_000;
+	}
+
 	/** Whether a tick is under way. The server also runs other work in the middle of one. */
 	static boolean working() {
 		return working;
@@ -126,6 +131,11 @@ public final class World {
 
 	public static boolean loaded() {
 		return server != null && owned;
+	}
+
+	/** The world is about to be replaced, which counts as opening it for the first time. */
+	public static void forget() {
+		entered = false;
 	}
 
 	/** Whether the test world has been open since the game started. */

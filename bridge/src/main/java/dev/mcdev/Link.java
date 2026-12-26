@@ -24,7 +24,7 @@ import com.google.gson.JsonParser;
 final class Link {
 	private static final int REQUEST_LIMIT = 256 * 1024;
 	private static final int CONNECTION_LIMIT = 32;
-	private static final byte JSON = 'J', PNG = 'P', RAW = 'R';
+	private static final byte JSON = 'J', PNG = 'P', RAW = 'R', SOUND = 'A';
 
 	interface Handler {
 		JsonElement handle(Call call, Reply reply) throws Exception;
@@ -110,6 +110,11 @@ final class Link {
 					@Override
 					public void about(JsonElement about) throws IOException {
 						send(channel, JSON, encode(about));
+					}
+
+					@Override
+					public void sound(byte[] pcm) throws IOException {
+						send(channel, SOUND, pcm);
 					}
 
 					@Override

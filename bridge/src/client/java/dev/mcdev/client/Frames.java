@@ -13,6 +13,7 @@ import dev.mcdev.Args;
 import dev.mcdev.Bridge;
 import dev.mcdev.Call;
 import dev.mcdev.Failure;
+import dev.mcdev.GameClock;
 import dev.mcdev.GameThread;
 import dev.mcdev.Randomness;
 import dev.mcdev.Reply;
@@ -58,6 +59,11 @@ public final class Frames {
 		GpuTimer.mark(begins, GPU);
 	}
 
+	/** Called on the render thread before anything of a frame is prepared. */
+	public static void begin() {
+		if (Bridge.ACTIVE) Grabber.beginFrame();
+	}
+
 	/** Called on the render thread when the world is drawn and the interface is not. */
 	public static void beforeInterface() {
 		if (Bridge.ACTIVE) Grabber.beforeInterface();
@@ -79,10 +85,10 @@ public final class Frames {
 		switch (action) {
 			case SHOT -> args.only("crop", "stage");
 			case CAPTURE -> args.only("crop", "stage", "frames", "fixed", "fps", "seed");
-			case RECORD -> args.only("crop", "stage", "seconds", "fixed", "fps", "seed");
+			case RECORD -> args.only("crop", "stage", "seconds", "fixed", "fps", "seed", "sound");
 			case RECORD_STOP -> args.only();
 			case ORBIT -> args.only("pos", "distance", "yaw", "pitch", "speed", "seconds");
-			case POSE -> args.only("at", "yaw", "pitch", "seconds");
+			case POSE -> args.only("at", "yaw", "pitch", "seconds", "over");
 			case CAMERA_RESET, CLEAR_HIGHLIGHTS -> args.only();
 			case HITBOXES, CHUNK_BORDERS -> args.only("on", "seconds");
 			case HIGHLIGHT -> args.only("pos", "uuid", "seconds");
@@ -147,6 +153,7 @@ public final class Frames {
 
 		synchronized void tell(JsonObject out) {
 			if (this.screen != null) out.add("screen", this.screen);
+			if (View.camera() != null) out.addProperty("camera", View.camera());
 			if (this.paused == 0) return;
 			if (this.frames > 1) out.addProperty("paused_frames", this.paused);
 			out.addProperty("warning", (this.frames > 1 ? "the game was paused in " + this.paused + " of " + this.frames + " frames" : "the game is paused") + ", so nothing moves. Use close first");
@@ -256,19 +263,31 @@ public final class Frames {
 		}
 	}
 
+	/** Null if none is wanted or there is none to have, which the reply then says. */
+	private static Audio.Tap tap(Call call) {
+		return call.args.flag("sound", true) ? Audio.tap() : null;
+	}
+
+	private static void noSound(Call call, Audio.Tap tap, JsonObject out) {
+		if (tap == null && call.args.flag("sound", true)) out.addProperty("sound", ClientBridge.HIDDEN ? "not recorded, because the game has no sound device" : "not recorded, because a game with a window plays it to the user instead");
+	}
+
 	/** As the game runs. A frame carries its place in the video, so the encoder can hold one that has no successor yet. */
 	private static JsonObject live(Call call, Reply reply, double seconds, AtomicBoolean stop) throws IOException {
 		int fps = call.args.integer("fps", 1, 240, 60);
 		long total = Math.max(1, Math.round(seconds * fps));
 		long before = ClientBridge.TICK.run(call, Frames::count);
-		long[] start = {0}, last = {-1};
+		long[] start = {0, 0}, last = {-1};
 		AtomicBoolean finished = new AtomicBoolean();
 		Obstacles obstacles = new Obstacles();
 		long sent = 0, ended = 0;
 		int[] size = null;
-		try (Grabber grabber = Grabber.open(stage(call.args), crop(call.args), RAW_BACKLOG, before, time -> {
+		try (Audio.Tap tap = tap(call); Grabber grabber = Grabber.open(stage(call.args), crop(call.args), RAW_BACKLOG, before, time -> {
 			if (finished.get()) return -1;
-			if (last[0] < 0) start[0] = time;
+			if (last[0] < 0) {
+				start[1] = GameClock.nanos();
+				start[0] = time;
+			}
 			long index = (time - start[0]) * fps / 1_000_000_000L;
 			if (index <= last[0] || index >= total) return -1;
 			obstacles.look();
@@ -287,6 +306,7 @@ public final class Frames {
 					reply.raw(frame.index(), frame.pixels());
 					sent++;
 				}
+				if (tap != null && size != null) tap.send(reply, start[1]);
 				long now = System.nanoTime();
 				if (ended == 0 && start[0] != 0 && (stop.get() || now - start[0] >= seconds * 1e9)) {
 					ended = now;
@@ -301,6 +321,8 @@ public final class Frames {
 			out.addProperty("frames", Math.min(total, Math.max(last[0] + 1, (ended - start[0]) * fps / 1_000_000_000L)));
 			out.addProperty("drawn", sent);
 			out.addProperty("dropped", grabber.dropped().size());
+			if (tap != null && size != null) tap.finish(reply, start[1], start[1] + ended - start[0]);
+			noSound(call, tap, out);
 			obstacles.tell(out);
 			return out;
 		}
@@ -327,8 +349,9 @@ public final class Frames {
 		Obstacles obstacles = new Obstacles();
 		int sent = 0;
 		int[] size = null;
+		JsonObject out = new JsonObject();
 		// The render thread copies one frame after each step and none in between.
-		try (Stepper stepper = new Stepper(call); Grabber grabber = Grabber.open(stage(call.args), crop(call.args), STEPPED_BACKLOG, 0, time -> {
+		try (Audio.Tap tap = raw ? tap(call) : null; Stepper stepper = new Stepper(call); Grabber grabber = Grabber.open(stage(call.args), crop(call.args), STEPPED_BACKLOG, 0, time -> {
 			synchronized (next) {
 				if (count <= next[0]) return -1;
 				next[0] = Long.MAX_VALUE;
@@ -344,6 +367,7 @@ public final class Frames {
 				stepper.step(50_000_000);
 			}
 			int copied = 0;
+			long begun = stepper.now();
 			while (sent < copied || copied < wanted && !stop.get()) {
 				if (copied < wanted && !stop.get()) {
 					// The remainder is spread out, so a second is exactly a second.
@@ -362,6 +386,7 @@ public final class Frames {
 					if (size == null) size = begin(reply, frame, fps);
 					if (frame.width() != size[0] || frame.height() != size[1]) throw new Failure("resized", "the window changed size, which ends a recording");
 					reply.raw(frame.index(), frame.pixels());
+					if (tap != null) tap.send(reply, begun);
 				} else {
 					JsonObject about = about(frame);
 					about.addProperty("time_ms", World.round(frame.index() * 1000.0 / fps));
@@ -369,8 +394,9 @@ public final class Frames {
 				}
 				sent++;
 			}
+			if (tap != null) tap.finish(reply, begun, stepper.now());
+			if (raw) noSound(call, tap, out);
 		}
-		JsonObject out = new JsonObject();
 		out.addProperty("frames", sent);
 		out.addProperty("fixed_fps", fps);
 		out.addProperty("elapsed_ms", (System.nanoTime() - started) / 1_000_000);

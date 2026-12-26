@@ -35,6 +35,12 @@ public final class View {
 	private record Overlay(Object before, long until) {
 	}
 
+	/** Where the debug camera was last, to move on from there. */
+	private record Placed(Vec3 position, double yaw, double pitch) {
+	}
+
+	private static Placed placed;
+	private static String kind;
 	private static Pose pose;
 	private static long poseUntil;
 	private static CameraType cameraBefore;
@@ -108,8 +114,26 @@ public final class View {
 
 	private static void endPose() {
 		pose = null;
+		placed = null;
 		if (cameraBefore != null) Minecraft.getInstance().options.setCameraType(cameraBefore);
 		cameraBefore = null;
+	}
+
+	/** Which debug camera is in use, or null. */
+	static String camera() {
+		return pose == null ? null : kind;
+	}
+
+	/** Starts and stops gently. */
+	static double eased(double part) {
+		double inside = Math.max(0, Math.min(1, part));
+		return inside * inside * (3 - 2 * inside);
+	}
+
+	private static void place(Camera camera, Placed next) {
+		camera.setRotation((float) next.yaw, (float) next.pitch);
+		camera.setPosition(next.position);
+		placed = next;
 	}
 
 	// Requests.
@@ -127,8 +151,9 @@ public final class View {
 		return out;
 	}
 
-	private static void begin(Pose next, long until) {
+	private static void begin(String name, Pose next, long until) {
 		Minecraft minecraft = Minecraft.getInstance();
+		kind = name;
 		if (cameraBefore == null) cameraBefore = minecraft.options.getCameraType();
 		// Draws the player and hides the hand and crosshair, which belong to the player's own view.
 		minecraft.options.setCameraType(CameraType.THIRD_PERSON_BACK);
@@ -141,11 +166,14 @@ public final class View {
 		double[] at = args.position("at");
 		Vec3 position = new Vec3(at[0], at[1], at[2]);
 		float yaw = (float) args.number("yaw", -360, 360), pitch = (float) args.number("pitch", -90, 90);
-		long until = until(args);
+		double over = args.number("over", 0, 600, 0);
+		long begun = GameClock.nanos(), until = until(args) + (long) (over * 1e9);
 		return started(call, () -> {
-			begin(camera -> {
-				camera.setRotation(yaw, pitch);
-				camera.setPosition(position);
+			var player = Minecraft.getInstance().player;
+			Placed from = placed != null ? placed : new Placed(player.getEyePosition(), player.getYRot(), player.getXRot());
+			begin("pose", camera -> {
+				double part = over == 0 ? 1 : eased((GameClock.nanos() - begun) / 1e9 / over);
+				place(camera, new Placed(from.position.lerp(position, part), from.yaw + net.minecraft.util.Mth.wrapDegrees(yaw - from.yaw) * part, from.pitch + (pitch - from.pitch) * part));
 			}, until);
 			JsonObject out = new JsonObject();
 			out.addProperty("camera", "pose");
@@ -163,9 +191,10 @@ public final class View {
 		float pitch = (float) args.number("pitch", -90, 90, 25);
 		long begun = GameClock.nanos(), until = until(args);
 		return started(call, () -> {
-			begin(camera -> {
-				camera.setRotation((float) (yaw + speed * (GameClock.nanos() - begun) / 1e9) % 360, pitch);
-				camera.setPosition(centre.subtract(ClientMc.forward(camera).scale(distance)));
+			begin("orbit", camera -> {
+				double turned = (yaw + speed * (GameClock.nanos() - begun) / 1e9) % 360;
+				camera.setRotation((float) turned, pitch);
+				place(camera, new Placed(centre.subtract(ClientMc.forward(camera).scale(distance)), turned, pitch));
 			}, until);
 			JsonObject out = new JsonObject();
 			out.addProperty("camera", "orbit");

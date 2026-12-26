@@ -26,7 +26,9 @@ public final class Input {
 	static final class Shot {
 		private final Predicate<HitResult> expected;
 		HitResult hit;
-		boolean refused;
+		/** How often the game acted on the press, and whether its own code ran or a mod's took over. */
+		int fired;
+		boolean refused, reachedGame;
 
 		Shot(Predicate<HitResult> expected) {
 			this.expected = expected;
@@ -59,11 +61,16 @@ public final class Input {
 	public static boolean mayFire(HitResult hit) {
 		Shot current = shot;
 		if (current == null) return true;
-		if (current.hit == null) {
+		if (current.fired++ == 0) {
 			current.hit = hit;
 			current.refused = !current.expected.test(hit);
 		}
 		return !current.refused;
+	}
+
+	/** Called once the game's own handling starts, which a mod may prevent. */
+	public static void reachedGame() {
+		if (shot != null) shot.reachedGame = true;
 	}
 
 	static void expect(Shot next) {

@@ -13,6 +13,10 @@ if os.path.exists(path):
 server = socket.socket(socket.AF_UNIX)
 server.bind(path)
 server.listen()
+logs = os.path.join(run, "client/logs")
+os.makedirs(logs, exist_ok=True)
+with open(os.path.join(logs, "latest.log"), "w") as log:
+    log.write("[12:00:00] [main/INFO] (Minecraft) hello\n[12:00:03] [mcdev request/INFO] (mcdev) Java reload replaced a.B, a.C\n[12:00:05] [Server thread/ERROR] (Minecraft) Encountered an unexpected exception\n")
 
 
 def answer(connection, message):
@@ -34,6 +38,12 @@ while True:
             answer(connection, {"result": {"ready": True}})
         elif request["tool"] == "mc_state":
             answer(connection, {"result": {"kind": "client", "client": {"ready": True}, "pid": os.getpid()}})
+        elif request["tool"] == "mc_act":
+            reports = os.path.join(run, "client/crash-reports")
+            os.makedirs(reports, exist_ok=True)
+            with open(os.path.join(reports, "crash.txt"), "w") as report:
+                report.write("---- Minecraft Crash Report ----\n// Oops.\n\nTime: now\nDescription: Ticking entity\n\njava.lang.NullPointerException: because it is null\n\tat a.B.tick(B.java:1)\n\nA detailed walkthrough of the error")
+            sys.exit(1)
         elif request["args"].get("action") == "stop" and mode != "hung":
             open(os.path.join(run, "saved"), "w").close()
             answer(connection, {"result": {"saved": True}})

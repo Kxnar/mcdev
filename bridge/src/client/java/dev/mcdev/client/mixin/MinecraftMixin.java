@@ -1,10 +1,13 @@
 package dev.mcdev.client.mixin;
 
 import com.llamalad7.mixinextras.injector.ModifyReturnValue;
+import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
+import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
 import dev.mcdev.Bridge;
 import dev.mcdev.Randomness;
 import dev.mcdev.Trace;
 import dev.mcdev.client.ClientBridge;
+import dev.mcdev.client.Frames;
 import dev.mcdev.client.Input;
 import net.minecraft.client.Minecraft;
 import net.minecraft.util.profiling.ProfilerFiller;
@@ -36,6 +39,7 @@ abstract class MinecraftMixin {
 	@Inject(method = "renderFrame", at = @At("HEAD"))
 	private void mcdev$beginFrame(CallbackInfo info) {
 		Randomness.drawing(true);
+		Frames.begin();
 	}
 
 	@Inject(method = "renderFrame", at = @At("RETURN"))
@@ -68,13 +72,25 @@ abstract class MinecraftMixin {
 	}
 	*///?}
 
-	@Inject(method = "startUseItem", at = @At("HEAD"), cancellable = true)
-	private void mcdev$use(CallbackInfo info) {
-		if (!Input.mayFire(this.hitResult)) info.cancel();
+	// Around the calls and not inside the methods, where a mod that cancels them could come first.
+
+	@WrapOperation(method = "handleKeybinds", at = @At(value = "INVOKE", target = "Lnet/minecraft/client/Minecraft;startUseItem()V"))
+	private void mcdev$use(Minecraft game, Operation<Void> original) {
+		if (Input.mayFire(this.hitResult)) original.call(game);
 	}
 
-	@Inject(method = "startAttack", at = @At("HEAD"), cancellable = true)
-	private void mcdev$attack(CallbackInfoReturnable<Boolean> info) {
-		if (!Input.mayFire(this.hitResult)) info.setReturnValue(false);
+	@WrapOperation(method = "handleKeybinds", at = @At(value = "INVOKE", target = "Lnet/minecraft/client/Minecraft;startAttack()Z"))
+	private boolean mcdev$attack(Minecraft game, Operation<Boolean> original) {
+		return Input.mayFire(this.hitResult) && original.call(game);
+	}
+
+	@Inject(method = "startUseItem", at = @At(value = "INVOKE", target = "Lnet/minecraft/client/multiplayer/MultiPlayerGameMode;isDestroying()Z"))
+	private void mcdev$used(CallbackInfo info) {
+		Input.reachedGame();
+	}
+
+	@Inject(method = "startAttack", at = @At(value = "FIELD", target = "Lnet/minecraft/client/Minecraft;missTime:I", ordinal = 0))
+	private void mcdev$attacked(CallbackInfoReturnable<Boolean> info) {
+		Input.reachedGame();
 	}
 }

@@ -14,4 +14,7 @@ public interface Reply {
 
 	/** Sends the pixels of one video frame and its place in the video. */
 	void raw(long index, byte[] pixels) throws IOException;
+
+	/** The next stretch of a recording's sound: 48000 pairs of 16-bit samples a second, left first. */
+	void sound(byte[] pcm) throws IOException;
 }

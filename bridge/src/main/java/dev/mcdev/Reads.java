@@ -195,16 +195,22 @@ public final class Reads {
 		}
 	}
 
-	public static JsonObject nearby(Player player, double radius, int limit) {
-		Level level = player.level();
-		List<Entity> found = new ArrayList<>(level.getEntities(player, new AABB(player.position(), player.position()).inflate(radius), e -> e.distanceTo(player) <= radius));
-		found.sort(Comparator.comparingDouble(player::distanceTo));
+	/** Entities around a position, or else around the player, who is then left out. */
+	public static JsonObject nearby(Args args, double radius, int limit) {
+		Player player = args.has("pos") ? null : World.player();
+		Level level = World.level(args);
+		Vec3 centre = player == null ? Vec3.atCenterOf(args.pos("pos")) : player.position();
+		Identifier type = args.has("type") ? args.id("type") : null;
+		if (type != null && !BuiltInRegistries.ENTITY_TYPE.containsKey(type)) throw new Failure("not_found", "no entity type " + type);
+		List<Entity> found = new ArrayList<>(level.getEntities(player, new AABB(centre, centre).inflate(radius), e -> e.position().distanceTo(centre) <= radius
+				&& (type == null || type.equals(BuiltInRegistries.ENTITY_TYPE.getKey(e.getType())))));
+		found.sort(Comparator.comparingDouble(entity -> entity.position().distanceTo(centre)));
 		JsonObject out = observed(level);
 		out.addProperty("count", found.size());
 		JsonArray entities = new JsonArray();
 		for (Entity entity : found.subList(0, Math.min(limit, found.size()))) {
 			JsonObject json = entity(entity);
-			json.addProperty("distance", World.round(entity.distanceTo(player)));
+			json.addProperty("distance", World.round(entity.position().distanceTo(centre)));
 			entities.add(json);
 		}
 		out.add("entities", entities);

@@ -2,7 +2,10 @@ package dev.mcdev.client;
 
 import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
@@ -17,11 +20,11 @@ import dev.mcdev.Randomness;
 import dev.mcdev.Reads;
 import dev.mcdev.Reply;
 import dev.mcdev.Router;
+import dev.mcdev.Terrain;
 import dev.mcdev.Tweaks;
 import dev.mcdev.World;
 import net.fabricmc.api.ClientModInitializer;
 import net.minecraft.client.Minecraft;
-import net.minecraft.client.gui.screens.LevelLoadingScreen;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.gui.screens.TitleScreen;
 import net.minecraft.core.BlockPos;
@@ -76,6 +79,7 @@ public final class ClientBridge implements ClientModInitializer, ClientSide {
 			opened = true;
 			ClientMc.schedule(ClientMc::openWorld);
 		}
+		if (opened && minecraft.level == null && ClientMc.overlay() == null) ClientMc.answerExperimental(ClientMc.screen());
 		View.tick();
 		TICK.boundary();
 	}
@@ -102,11 +106,12 @@ public final class ClientBridge implements ClientModInitializer, ClientSide {
 
 	// The world.
 
-	/** Bedrock at the bottom and grass at Y=64. dev.gradle writes the same layers for a dedicated server. */
+	/** Unless the run asked for normal terrain: bedrock at the bottom and grass at Y=64. dev.gradle writes the same layers for a dedicated server. */
 	//? if >=1.21.11 {
 	static WorldDimensions flat(HolderLookup.Provider registries) {
 	//?} else
 	/*static WorldDimensions flat(net.minecraft.core.RegistryAccess registries) {*/
+		if (Terrain.ofRun().normal()) return WorldPresets.createNormalWorldDimensions(registries);
 		FlatLevelGeneratorSettings defaults = FlatLevelGeneratorSettings.getDefault(
 				registries.lookupOrThrow(Registries.BIOME), registries.lookupOrThrow(Registries.STRUCTURE_SET), registries.lookupOrThrow(Registries.PLACED_FEATURE));
 		FlatLevelGeneratorSettings layers = defaults.withBiomeAndLayers(List.of(
@@ -120,7 +125,7 @@ public final class ClientBridge implements ClientModInitializer, ClientSide {
 		Minecraft minecraft = Minecraft.getInstance();
 		if (ClientMc.overlay() != null) return "resources are still loading";
 		Screen screen = ClientMc.screen();
-		if (minecraft.level == null || minecraft.player == null || screen instanceof LevelLoadingScreen) {
+		if (minecraft.level == null || minecraft.player == null || ClientMc.loadsTerrain(screen)) {
 			return "the world is not open" + (screen == null ? "" : ", the current screen is " + Screens.describe(screen).get("class").getAsString() + " \"" + screen.getTitle().getString() + "\"");
 		}
 		if (!World.ready()) return "the server is still starting";
@@ -183,6 +188,51 @@ public final class ClientBridge implements ClientModInitializer, ClientSide {
 			frames[0]++;
 			return frames[0] > READY_FRAMES && ClientMc.terrainDrawn() || frames[0] > 600 ? Boolean.TRUE : null;
 		});
+	}
+
+	@Override
+	public void reset(Call call) {
+		CompletableFuture<Void> done = new CompletableFuture<>();
+		World.forget();
+		// Closing the world drops tasks that wait their turn, and ends requests that wait for it. This one waits beside them.
+		ClientMc.schedule(() -> {
+			try {
+				ClientMc.leaveWorld();
+				ClientMc.deleteWorld();
+				ClientMc.openWorld();
+				done.complete(null);
+			} catch (Exception | LinkageError e) {
+				done.completeExceptionally(e);
+			}
+		});
+		try {
+			done.get(Math.max(0, call.remainingNanos()), TimeUnit.NANOSECONDS);
+		} catch (InterruptedException e) {
+			throw new Failure("cancelled", "the caller disconnected");
+		} catch (TimeoutException e) {
+			throw new Failure("timeout", "the test world is still being replaced. It goes on, use wait ready");
+		} catch (ExecutionException e) {
+			throw new Failure("reset_failed", "the test world could not be replaced: " + e.getCause());
+		}
+		this.awaitReady(call);
+	}
+
+	/** Whether what surrounds the player arrived and was drawn before most of the time ran out. */
+	@Override
+	public boolean arrived(Call call) {
+		long spare = Math.min(1_000_000_000L, call.remainingNanos() / 4);
+		int[] frames = {0};
+		return FRAME.await(call, () -> "no frame was drawn", () -> {
+			frames[0] = missing() == null && ClientMc.terrainDrawn() ? frames[0] + 1 : 0;
+			// Behind a menu that pauses the game nothing arrives.
+			boolean hopeless = call.remainingNanos() < spare || frames[0] == 0 && Minecraft.getInstance().isPaused();
+			return frames[0] >= 3 ? Boolean.TRUE : hopeless ? Boolean.FALSE : null;
+		});
+	}
+
+	@Override
+	public JsonElement command(Call call, String command) {
+		return Actions.command(call, command);
 	}
 
 	@Override

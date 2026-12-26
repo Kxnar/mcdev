@@ -13,6 +13,7 @@ import com.mojang.blaze3d.platform.InputConstants;
 import dev.mcdev.Args;
 import dev.mcdev.Call;
 import dev.mcdev.Failure;
+import dev.mcdev.GameClock;
 import dev.mcdev.Mc;
 import dev.mcdev.Reads;
 import dev.mcdev.World;
@@ -56,7 +57,7 @@ final class Actions {
 		Args args = call.args;
 		Action action = args.choice("action", Action.class, null);
 		switch (action) {
-			case LOOK -> args.only("yaw", "pitch", "pos", "at", "face", "uuid");
+			case LOOK -> args.only("yaw", "pitch", "pos", "at", "face", "uuid", "over");
 			case MOVE -> args.only("direction", "ticks", "sprint");
 			case USE -> args.only("ticks", "modifiers");
 			case ATTACK -> args.only("ticks", "modifiers", "uuid", "pos", "face");
@@ -65,7 +66,7 @@ final class Actions {
 			case KEY -> args.only("key", "ticks", "modifiers", "revision");
 			case CLOSE -> args.only();
 			case CLICK -> args.only("slot", "widget", "part", "xy", "revision", "button", "modifiers", "double");
-			case TYPE -> args.only("text", "revision");
+			case TYPE -> args.only("text", "revision", "replace");
 			case HOVER -> args.only("slot", "widget", "part", "xy", "revision");
 			case DRAG -> args.only("slot", "xy", "to_slot", "to_xy", "revision", "button", "modifiers");
 			case SCROLL -> args.only("amount", "slot", "widget", "part", "xy", "revision", "modifiers");
@@ -73,7 +74,10 @@ final class Actions {
 			case GOTO -> args.only("pos", "via", "sprint");
 			case FOLLOW -> args.only("uuid", "ticks", "sprint");
 		}
+		// Where the player is and looks is all these change, and they say so themselves.
+		boolean moves = action == Action.LOOK || action == Action.MOVE || action == Action.GOTO || action == Action.FOLLOW || action == Action.HOVER;
 		try (Held held = new Held()) {
+			Changes before = moves ? null : ClientBridge.TICK.run(call, Changes::new);
 			if (args.has("modifiers")) hold(call, held);
 			JsonObject out = switch (action) {
 				case LOOK -> look(call);
@@ -85,7 +89,7 @@ final class Actions {
 				case KEY -> key(call, held);
 				case CLOSE -> close(call, held);
 				case CLICK -> click(call, held);
-				case TYPE -> type(call);
+				case TYPE -> type(call, held);
 				case HOVER -> hover(call);
 				case DRAG -> drag(call, held);
 				case SCROLL -> scroll(call);
@@ -95,8 +99,35 @@ final class Actions {
 			};
 			// Let the server handle what was sent, so the caller's next read shows its effect.
 			if (World.loaded()) World.THREAD.next(call, 2);
+			if (before != null) report(call, before, out);
 			return out;
 		}
+	}
+
+	/** Adds what the input changed. That it arrived does not mean it did anything. */
+	private static void report(Call call, Changes before, JsonObject out) {
+		JsonObject changed = ClientBridge.TICK.run(call, before::since);
+		if (changed == null && World.loaded()) {
+			// The server's answer may still be on its way.
+			ClientBridge.TICK.next(call, 1);
+			changed = ClientBridge.TICK.run(call, before::since);
+		}
+		if (changed == null) out.addProperty("changed", false);
+		else out.add("changed", changed);
+	}
+
+	/** Runs a command the way the chat does, where client-side commands of mods are found first. */
+	static JsonObject command(Call call, String command) {
+		Changes before = ClientBridge.TICK.run(call, () -> {
+			Minecraft minecraft = ClientBridge.inWorld();
+			Changes now = new Changes();
+			minecraft.getConnection().sendCommand(command.startsWith("/") ? command.substring(1) : command);
+			return now;
+		});
+		World.THREAD.next(call, 2);
+		JsonObject out = dispatched();
+		report(call, before, out);
+		return out;
 	}
 
 	private static void hold(Call call, Held held) {
@@ -179,9 +210,11 @@ final class Actions {
 		double[] at = args.has("at") ? args.position("at") : null;
 		UUID uuid = args.has("uuid") ? Reads.parseUuid(args.string("uuid")) : null;
 		settle(call, pos);
-		ClientBridge.TICK.run(call, () -> {
+		double over = args.number("over", 0, 60, 0);
+		double[] way = ClientBridge.TICK.run(call, () -> {
 			Minecraft minecraft = free();
 			LocalPlayer player = minecraft.player;
+			float yaw = player.getYRot(), pitch = player.getXRot();
 			if (pos != null) {
 				// Looking works at any distance, so fall back to the middle of the block.
 				try {
@@ -198,8 +231,18 @@ final class Actions {
 			} else {
 				Aim.turn(player, args.number("yaw", -360, 360, player.getYRot()), args.number("pitch", -90, 90, player.getXRot()));
 			}
-			return true;
+			double[] turned = {yaw, pitch, player.getYRot(), player.getXRot()};
+			if (over > 0) Aim.turn(player, yaw, pitch);
+			return turned;
 		});
+		if (over > 0) {
+			long start = GameClock.nanos();
+			ClientBridge.FRAME.await(call, () -> "the turn did not finish in time", () -> {
+				double part = View.eased((GameClock.nanos() - start) / 1e9 / over);
+				Aim.turn(free().player, way[0] + net.minecraft.util.Mth.wrapDegrees(way[2] - way[0]) * part, way[1] + (way[3] - way[1]) * part);
+				return part >= 1 ? Boolean.TRUE : null;
+			});
+		}
 		ClientBridge.TICK.next(call, 1);
 		return ClientBridge.TICK.run(call, () -> {
 			Minecraft minecraft = ClientBridge.inWorld();
@@ -208,6 +251,9 @@ final class Actions {
 			out.addProperty("yaw", World.round(net.minecraft.util.Mth.wrapDegrees(minecraft.player.getYRot())));
 			out.addProperty("pitch", World.round(minecraft.player.getXRot()));
 			out.add("target", Observe.hit(minecraft.hitResult));
+			// Something can stand in between, and looking works farther than reaching.
+			if (uuid != null) out.addProperty("on_target", Aim.onEntity(uuid).test(minecraft.hitResult));
+			if (pos != null) out.addProperty("on_target", Aim.onBlock(pos, face(args)).test(minecraft.hitResult));
 			return out;
 		});
 	}
@@ -260,8 +306,14 @@ final class Actions {
 			return next;
 		});
 		int[] waited = {0};
-		ClientBridge.TICK.await(call, () -> "the game did not act on the input", () -> {
-			if (shot.hit != null) return true;
+		// False if the game never got to act, because a mod read the key first.
+		boolean fired = ClientBridge.TICK.await(call, () -> "the game did not act on the input", () -> {
+			if (shot.fired > 0) return true;
+			Minecraft minecraft = free();
+			if ((attack ? minecraft.options.keyAttack : minecraft.options.keyUse).clickCount == 0) {
+				if (minecraft.player.isUsingItem()) throw new Failure("not_dispatched", "the player is using an item, and the game ignores clicks meanwhile");
+				return false;
+			}
 			if (++waited[0] >= FIRE_TICKS) throw new Failure("not_dispatched", "the game ignored the input, for example because the item or player is busy");
 			return null;
 		});
@@ -273,7 +325,12 @@ final class Actions {
 		if (ticks > 1) ClientBridge.TICK.next(call, ticks - 1);
 		held.close();
 		JsonObject out = dispatched();
-		out.add("target", Observe.hit(shot.hit));
+		if (fired) out.add("target", Observe.hit(shot.hit));
+		if (!shot.reachedGame) out.addProperty("handled_by", "a mod");
+		if (shot.fired > 1) {
+			out.addProperty("times", shot.fired);
+			if (ticks == 1) out.addProperty("warning", "the game acted " + shot.fired + " times on this one click, as it would for a person: the mod that cancels the click does not set rightClickDelay");
+		}
 		return out;
 	}
 
@@ -331,15 +388,16 @@ final class Actions {
 		Predicate<HitResult> onBlock = Aim.onBlock(pos, null);
 		long[] start = {0};
 		ClientBridge.TICK.await(call, () -> "the player is still recovering from its last attack", () -> free().missTime <= 0 ? Boolean.TRUE : null);
-		ClientBridge.TICK.run(call, () -> {
+		Input.Shot shot = ClientBridge.TICK.run(call, () -> {
 			Minecraft minecraft = free();
 			start[0] = minecraft.level.getGameTime();
-			Input.expect(new Input.Shot(Aim.block(minecraft, pos, face(call.args))));
+			Input.Shot next = new Input.Shot(Aim.block(minecraft, pos, face(call.args)));
+			Input.expect(next);
 			held.press(Input.bound(minecraft.options.keyAttack));
-			return true;
+			return next;
 		});
 		int[] lost = {0};
-		long ticks = ClientBridge.TICK.await(call, () -> pos.toShortString() + " did not break in time", () -> {
+		long ticks = ClientBridge.TICK.await(call, () -> pos.toShortString() + " did not break in time" + (shot.reachedGame ? "" : ", and a mod took the click from the game"), () -> {
 			Minecraft minecraft = free();
 			if (minecraft.level.getBlockState(pos) != before) return minecraft.level.getGameTime() - start[0];
 			lost[0] = onBlock.test(minecraft.hitResult) ? 0 : lost[0] + 1;
@@ -558,11 +616,21 @@ final class Actions {
 		});
 	}
 
-	private static JsonObject type(Call call) {
+	private static JsonObject type(Call call, Held held) {
 		String text = call.args.string("text");
+		boolean replace = call.args.flag("replace", false);
 		ClientBridge.TICK.run(call, () -> {
 			if (ClientMc.screen() == null) throw new Failure("no_screen", "no screen is open to type into");
 			if (call.args.has("revision")) Screens.requireRevision(call.args.revision());
+			if (replace) {
+				// What a person presses to select all of a field.
+				for (String key : new String[] {"control", "a"}) held.press(Input.named(key));
+				for (String key : new String[] {"a", "control"}) held.release(Input.named(key));
+				if (text.isEmpty()) {
+					held.press(Input.named("backspace"));
+					held.release(Input.named("backspace"));
+				}
+			}
 			Input.type(text);
 			return true;
 		});
@@ -630,7 +698,12 @@ final class Actions {
 
 	private static JsonObject hover(Call call) {
 		double[] at = pointAt(call, call.args.revision());
-		return screenResult(call, at(at));
+		return screenResult(call, out -> {
+			at(at).accept(out);
+			Screen screen = ClientMc.screen();
+			if (screen != null && call.args.has("xy")) out.add("on", Screens.under(screen, at[0], at[1]));
+			if (Screens.tooltip() != null) out.add("tooltip", Screens.tooltip());
+		});
 	}
 
 	private static InputConstants.Key button(Args args) {
@@ -642,8 +715,13 @@ final class Actions {
 		InputConstants.Key button = button(call.args);
 		boolean twice = call.args.flag("double", false);
 		double[] at = pointAt(call, revision);
+		JsonObject on = call.args.has("xy") ? ClientBridge.TICK.run(call, () -> Screens.under(Screens.require(revision), at[0], at[1])) : null;
 		clickHere(call, held, revision, button, twice);
-		return screenResult(call, at(at));
+		return screenResult(call, out -> {
+			at(at).accept(out);
+			// Null means that nothing the game knows of is there.
+			if (call.args.has("xy")) out.add("on", on);
+		});
 	}
 
 	private static void clickHere(Call call, Held held, long revision, InputConstants.Key button, boolean twice) {

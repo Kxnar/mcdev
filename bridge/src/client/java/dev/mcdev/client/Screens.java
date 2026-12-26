@@ -242,6 +242,57 @@ public final class Screens {
 		return out;
 	}
 
+	/** The widgets in tree's order, without what only follows the pointer. Leaves tree's IDs alone. */
+	static JsonArray widgets(Screen screen) {
+		JsonArray out = new JsonArray();
+		if (screen == null) return out;
+		walk(screen.children(), 0, (widget, depth) -> {
+			if (ClientMc.isSlotWidget(widget)) return;
+			JsonObject entry = widget(widget);
+			entry.remove("hovered");
+			out.add(entry);
+		});
+		return out;
+	}
+
+	/** Names what is drawn at this point, the innermost first. Null if it is only background. */
+	static JsonObject under(Screen screen, double x, double y) {
+		JsonObject out = new JsonObject();
+		for (ClientMc.SlotBox slot : ClientMc.slots(screen)) {
+			if (slot.slot().isActive() && x >= slot.x() && x < slot.x() + slot.width() && y >= slot.y() && y < slot.y() + slot.height()) {
+				out.addProperty("slot", slot.slot().index);
+				return out;
+			}
+		}
+		JsonObject[] found = {null};
+		int[] id = {0};
+		walk(screen.children(), 0, (widget, depth) -> {
+			if (ClientMc.isSlotWidget(widget)) return;
+			ScreenRectangle box = widget.getRectangle();
+			if (x >= box.left() && x < box.right() && y >= box.top() && y < box.bottom()) {
+				found[0] = new JsonObject();
+				found[0].addProperty("widget", id[0]);
+				widget(widget).entrySet().forEach(field -> {
+					if (!field.getKey().equals("hovered") && !field.getKey().equals("bounds")) found[0].add(field.getKey(), field.getValue());
+				});
+			}
+			id[0]++;
+		});
+		if (found[0] != null) return found[0];
+		String part = Parts.at(screen, x, y);
+		if (part == null) return null;
+		out.addProperty("part", part);
+		return out;
+	}
+
+	/** What was last drawn beside the pointer, or null. */
+	static JsonArray tooltip() {
+		if (drawn.isEmpty()) return null;
+		JsonArray text = new JsonArray();
+		drawn.get(drawn.size() - 1).forEach(text::add);
+		return text;
+	}
+
 	private enum TreeView { SCREEN, TOOLTIP }
 
 	static JsonElement tree(Call call) {

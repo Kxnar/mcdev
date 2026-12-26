@@ -61,6 +61,11 @@ public final class Stepper implements AutoCloseable {
 		fence.passed.complete(Frames.count());
 	}
 
+	/** The game's time after the last step. */
+	long now() {
+		return this.now;
+	}
+
 	/** Returns the number of the last frame that may still show the time before. */
 	long step(long nanos) {
 		this.now += nanos;

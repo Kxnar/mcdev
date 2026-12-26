@@ -9,6 +9,7 @@ accessible	method	net/minecraft/client/Camera	setPosition	(Lnet/minecraft/world/
 accessible	method	net/minecraft/client/Camera	setRotation	(FF)V
 accessible	method	com/mojang/blaze3d/platform/NativeImage	writeToChannel	(Ljava/nio/channels/WritableByteChannel;)Z
 accessible	field	net/minecraft/client/KeyMapping	key	Lcom/mojang/blaze3d/platform/InputConstants$Key;
+accessible	field	net/minecraft/client/KeyMapping	clickCount	I
 accessible	field	net/minecraft/client/gui/screens/inventory/AbstractContainerScreen	leftPos	I
 accessible	field	net/minecraft/client/gui/screens/inventory/AbstractContainerScreen	topPos	I
 accessible	field	net/minecraft/client/gui/screens/inventory/AbstractContainerScreen	hoveredSlot	Lnet/minecraft/world/inventory/Slot;
@@ -46,3 +47,5 @@ accessible	field	net/minecraft/client/sounds/SoundEngine	loaded	Z
 accessible	field	net/minecraft/client/sounds/SoundEngine	instanceToChannel	Ljava/util/Map;
 accessible	field	net/minecraft/client/sounds/WeighedSoundEvents	list	Ljava/util/List;
 accessible	field	net/minecraft/world/level/Level	soundSeedGenerator	Lnet/minecraft/util/RandomSource;
+accessible	field	net/minecraft/client/gui/screens/BackupConfirmScreen	onProceed	Lnet/minecraft/client/gui/screens/BackupConfirmScreen$Listener;
+accessible	field	net/minecraft/client/gui/Hud	isHidden	Z

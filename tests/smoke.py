@@ -5,18 +5,20 @@ Start the game first (see README), then: tests/smoke.py [NAME...]
 Names select checks whose name contains one of them. Needs ffmpeg. All of them take about a minute.
 Pictures and videos are kept if a check fails or KEEP is set.
 """
-import json, os, shutil, struct, subprocess, sys, tempfile, threading, time
+import json, os, shutil, signal, struct, subprocess, sys, tempfile, threading, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 FIXTURE = os.environ.get("FIXTURE", os.path.join(HERE, "fixture"))
 MCDEV = os.environ.get("MCDEV", os.path.join(HERE, "../dist/bin/mcdev"))
 TMP = tempfile.mkdtemp(prefix="mcdev-smoke-", dir=os.path.expanduser("~/.cache"))
 CHECKS = []
+# Some checks edit the fixture. This lets them put it back if someone stops the test.
+signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
 
 
 class Refused(Exception):
     def __init__(self, error):
-        super().__init__(json.dumps(error)[:400])
+        super().__init__(json.dumps(error)[:600])
         self.code = error.get("code")
 
 
@@ -40,7 +42,7 @@ def refused(code, *args):
         mc(*args)
     except Refused as e:
         assert e.code == code, f"expected {code}, got {e}"
-        return
+        return str(e)
     raise AssertionError(f"{args} was accepted, expected {code}")
 
 
@@ -62,11 +64,9 @@ def fresh():
     """A known place to stand, with nothing around."""
     mc("close")
     mc("resume")
+    # They succeed too if there is nothing to clear.
     for command in ("gamemode survival @s", "clear @s", "fill -8 65 -8 12 70 12 air", "kill @e[type=!player]"):
-        try:
-            mc("command", command)
-        except Refused:
-            pass  # Nothing to clear.
+        mc("command", command)
     mc("teleport", 0.5, 65, 0.5, "--yaw", 0, "--pitch", 0)
     mc("hotbar", 1)
 
@@ -99,6 +99,168 @@ def refuses():
     refused("not_loaded", "state", "block", 100000, 64, 0)
     refused("no_screen", "type", "x")
     refused("command_failed", "command", "nonsense")
+
+
+@check
+def mistakes():
+    """Every mistake is JSON, also one that never reaches the game, and says what to do instead."""
+    for args, text in ((["bogus"], "bogus"), (["key", "e", "--hold", "1500ms"], "--ticks"), (["click", "slot", "0"], "--revision")):
+        done = subprocess.run([MCDEV, *args], cwd=FIXTURE, capture_output=True)
+        error = json.loads(done.stderr)["error"]
+        assert (done.returncode, error["code"]) == (2, "bad_request") and text in error["message"], (args, error)
+
+
+@check
+def outcomes():
+    """A command with nothing to do is no error, and a function that ran is none either."""
+    fresh()
+    for command in ("fill 0 80 0 1 81 1 air", "setblock 0 80 0 air", "kill @e[type=minecraft:cow]", "clear @s", "effect clear @s"):
+        result = mc("command", command)
+        assert result["changed"] is False and result["feedback"], (command, result)
+    assert "changed" not in mc("command", "setblock 0 80 0 stone")
+    mc("command", "setblock 0 80 0 air")
+    for command in ("nonsense", "setblock 0 80 0 nothing_like_it", "execute if block 0 80 0 stone", "give @s", "setblock 0 80 0 stone strange"):
+        refused("command_failed", "command", command)
+    mc("command", "function fixture:works")
+    mc("tweak", "used", 0)
+    mc("command", "--client", "fixtureclient")
+    equal(tweak("used"), 100)
+
+
+def tweak(id):
+    return next(t for t in mc("tweak", "list")["tweaks"] if t["id"] == id)["value"]
+
+
+@check
+def clicks():
+    """A mod that takes a click for itself in whatever way still gets one, and the answer says that it did."""
+    fresh()
+    mc("setblock", 0, 65, 2, "minecraft:chest[facing=north]")
+    opened = mc("interact", 0, 65, 2)
+    equal(opened["changed"]["screen"]["to"]["type"], "minecraft:generic_9x3")
+    assert "handled_by" not in opened, opened
+    mc("close")
+    try:
+        for mode in ("clicks", "without delay", "keys"):
+            mc("tweak", "take", mode)
+            for id in ("used", "attacked"):
+                mc("tweak", id, 0)
+            for verb, id in (("interact", "used"), ("attack", "attacked")):
+                result = mc(verb, 0, 65, 2)
+                equal((result["dispatched"], result["changed"], result["handled_by"]), (True, False, "a mod"))
+                taken = tweak(id)
+                # A held button acts again after a tick unless the mod sets the delay, for a person too.
+                assert taken == 1 or taken == 2 and (mode == "keys" or result["times"] == 2), (mode, verb, taken, result)
+    finally:
+        mc("tweak", "take", "nothing")
+
+
+@check
+def effects():
+    """Input says what it did."""
+    fresh()
+    mc("give", "minecraft:stone", 3)
+    placed = mc("place", 0, 65, 2)["changed"]
+    count = "Count" if OLD else "count"
+    equal(placed["inventory"], [{"slot": 0, "from": {"id": "minecraft:stone", count: 3}, "to": {"id": "minecraft:stone", count: 2}}])
+    assert any(e["type"] == "block" for e in placed["events"]), placed
+    equal(mc("hotbar", 5)["changed"]["selected_slot"], {"from": 0, "to": 4})
+    equal(mc("key", "key.jump")["changed"], False)
+    mc("setblock", 0, 65, 2, "minecraft:chest[facing=north]")
+    mc("hotbar", 1)
+    mc("interact", 0, 65, 2)
+    tree = mc("tree")
+    source = next(s for s in tree["slots"] if s.get("item"))
+    taken = mc("click", "slot", source["id"], "--revision", tree["revision"])["changed"]
+    equal(taken["carried"]["to"]["id"], "minecraft:stone")
+    mc("close")
+
+
+@check
+def waits():
+    fresh()
+    equal(mc("wait", "ticks", 10)["ran"] >= 10, True)
+    mc("pause")
+    passed = mc("wait", "ticks", 5)
+    equal((passed["ran"], passed["frozen"]), (5, True))
+    # Nothing could make it true.
+    refused("paused", "wait", "until", "if block 0 65 2 stone")
+    mc("resume")
+    mc("command", "summon minecraft:pig 0.5 69 5.5 {NoAI:0b}")
+    landed = mc("wait", "until", "if entity @e[type=pig,x=-3,y=65,z=2,dx=7,dy=0,dz=7,nbt={OnGround:1b}]", "--ticks", 100)
+    assert 2 < landed["ran"] <= 100, landed
+    refused("not_met", "wait", "until", "if block 0 65 2 stone", "--ticks", 3)
+    # A typo is not a condition that is never met.
+    begun = time.time()
+    refused("command_failed", "wait", "until", "if blok 0 65 2 stone")
+    refused("command_failed", "wait", "until", "if block 0 65 2 nothing_like_it")
+    assert time.time() - begun < 2
+    now = mc("command", "time query gametime")["result"]
+    begun = time.time()
+    later = mc("wait", "until", "time query gametime", "--result", f"{now + 400}..", "--rate", 1000)
+    assert later["result"] >= now + 400 and time.time() - begun < 10, later
+    equal(mc("state", "performance")["server"]["target_ticks_per_second"], 20)
+
+
+@check
+def entities():
+    fresh()
+    # What was killed takes a second to go and may drop something.
+    mc("wait", "ticks", 25)
+    mc("command", "kill @e[type=!player]")
+    cursor = mc("events")["cursor"]
+    mc("command", "summon minecraft:pig 5.5 65 5.5")
+    mc("command", "summon minecraft:cow -4.5 65 -4.5")
+    kinds = lambda *more: sorted(e["type"] for e in mc("state", "nearby", *more)["entities"])
+    equal(kinds(10), ["minecraft:cow", "minecraft:pig"])
+    equal(kinds(10, "--type", "minecraft:pig"), ["minecraft:pig"])
+    equal(kinds(3, "--at", -4, 65, -4), ["minecraft:cow"])
+    equal([e["type"] for e in mc("state", "entities", 10, "--type", "pig")["entities"]], ["minecraft:pig"])
+    mc("command", "say something")
+    mc("wait", "event", "chat", "--after", cursor)
+    mc("setblock", 0, 65, 2, "minecraft:stone")
+    equal({e["type"] for e in mc("events", "chat", "--after", cursor)["events"]}, {"chat"})
+    equal({e["type"] for e in mc("events", "chat,block", "--after", cursor)["events"]}, {"chat", "block"})
+    refused("bad_request", "events", "chatt")
+    kill_mobs()
+
+
+@check
+def starting_over():
+    """A new world in the same game, as if it had just started."""
+    fresh()
+    mc("give", "minecraft:diamond", 5)
+    mc("setblock", 0, 65, 2, "minecraft:gold_block")
+    mc("command", "gamerule keepInventory true" if VERSION < "1.21.11" else "gamerule keep_inventory true")
+    pid = mc("state")["pid"] if "pid" in mc("state") else None
+    mc("camera", "pose", 0.5, 70, -6, 0, 30)
+    mc("pause")
+    begun = time.time()
+    state = mc("reset", timeout=120)
+    print(f"       {time.time() - begun:.1f} s")
+    equal((state["client"]["ready"], state["client"]["screen"]["class"], state["terrain"]), (True, "none", "flat"))
+    equal(mc("state", "block", 0, 65, 2)["id"], "minecraft:air")
+    equal(mc("state", "inventory")["items"], [])
+    assert state["server"]["tick"] < 200 and state.get("pid") == pid and not state["server"]["frozen"], state
+    assert "camera" not in mc("shot", "--out", os.path.join(TMP, "reset.png"))
+    # The bridge goes on with the new world.
+    mc("wait", "ticks", 5)
+    mc("setblock", 0, 65, 2, "minecraft:chest[facing=north]")
+    mc("teleport", 0.5, 65, 0.5)
+    mc("interact", 0, 65, 2)
+    mc("wait", "screen", "minecraft:generic_9x3")
+    mc("close")
+    # Another dimension, which made the game ask about experimental settings, and a place nobody has been to.
+    there = mc("teleport", 300.5, -63, 300.5, "--dimension", "fixture:slab")
+    assert "warning" not in there, there
+    equal(mc("state", "block", 300, -64, 300, "--side", "client")["id"], "minecraft:sandstone")
+    mc("teleport", 0.5, 65, 0.5, "--dimension", "minecraft:overworld")
+    # Behind the pause menu no terrain arrives, so nothing waits for it.
+    mc("key", "escape")
+    begun = time.time()
+    assert "warning" in mc("teleport", 2000.5, 65, 2000.5) and time.time() - begun < 5
+    mc("close")
+    mc("teleport", 0.5, 65, 0.5)
 
 
 @check
@@ -186,6 +348,11 @@ def typing():
     mc("type", "/time set 1234")
     tree = mc("tree")
     assert any(w.get("value") == "/time set 1234" for w in tree["widgets"]), tree
+    said = mc("type", "/time set 4321", "--replace")["changed"]
+    equal(said["widgets"][0]["to"]["value"], "/time set 4321")
+    mc("type", "", "--replace")
+    assert not any(w.get("value") for w in mc("tree")["widgets"]), mc("tree")
+    mc("type", "/time set 1234")
     mc("key", "enter")
     equal(mc("tree")["screen"]["class"], "none")
 
@@ -333,12 +500,23 @@ def reloads():
     with edited(lang, "Hello", "Goodbye"):
         mc("reload", "assets", "fixture:lang/en_us.json")
         assert mc("state", "resource", "fixture:lang/en_us.json")["reloaded"]
+        equal(mc("reload", "assets")["changed"], False)
+        assert "Did you mean fixture:lang/en_us.json" in refused("not_found", "reload", "assets", "fixture:en_us")
+    # One that runs out of time must not be in the way of the next.
+    refused("timeout", "reload", "assets", "fixture:lang/en_us.json", "--timeout", "20ms")
     mc("reload", "assets", "fixture:lang/en_us.json")
     era, folder = ("1.20", "recipes") if VERSION == "1.20.1" else ("1.21", "recipe") if VERSION == "1.21.1" else ("current", "recipe")
     gem = os.path.join(FIXTURE, f"src/recipes/{era}/data/fixture/{folder}/gem.json")
     with edited(gem, "minecraft:diamond", "minecraft:emerald"):
         mc("reload", "data", f"fixture:{folder}/gem.json")
         assert "emerald" in json.dumps(mc("state", "recipe", "fixture:gem"))
+    # Without an ID, whatever was edited.
+    equal(mc("reload", "data")["id"], f"fixture:{folder}/gem.json")
+    assert "diamond" in json.dumps(mc("state", "recipe", "fixture:gem"))
+    with edited(lang, "Hello", "Goodbye"), edited(gem, "minecraft:diamond", "minecraft:emerald"):
+        both = mc("reload", timeout=60)
+        assert both["data"]["id"].endswith("gem.json") and both["assets"]["id"] == "fixture:lang/en_us.json" and "java" in both, both
+    mc("reload", timeout=60)
     with edited(gem, "minecraft:diamond", "minecraft:nothing_like_it"):
         refused("invalid_resource", "reload", "data", f"fixture:{folder}/gem.json")
     mc("reload", "data", f"fixture:{folder}/gem.json")
@@ -559,8 +737,101 @@ def filming():
     print("      ", result, done)
 
 
+def streams(path):
+    out = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "stream=codec_type", "-of", "csv=p=0", path], capture_output=True, check=True, text=True)
+    return sorted(out.stdout.split())
+
+
+@check
+def hearing():
+    """A film has the sound that the player hears, for as long as the picture, and a transparent one stays transparent."""
+    fresh()
+    path = os.path.join(TMP, "heard.webm")
+    mc("record", "start", path, "--stage", "ui")
+    mc("wait", "ticks", 5)
+    mc("command", "playsound minecraft:block.note_block.bell master @s ~ ~ ~ 1 1")
+    mc("wait", "ticks", 15)
+    loud = mc("record", "stop")
+    assert loud["sound"]["peak_db"] > -30 and streams(path) == ["audio", "video"], loud
+    alpha = subprocess.run(["ffmpeg", "-v", "error", "-c:v", "libvpx-vp9", "-i", path, "-vf", "alphaextract,signalstats,metadata=print:file=-", "-frames:v", "1", "-f", "null", "-"], capture_output=True, text=True)
+    average = float(alpha.stdout.split("YAVG=")[1].split()[0])
+    assert average < 60, "the empty part of the interface is not transparent"
+    # Where in the film it is heard: before the first half second there is only silence.
+    levels = subprocess.run(["ffmpeg", "-v", "info", "-i", path, "-af", "silencedetect=n=-35dB:d=0.1", "-f", "null", "-"], capture_output=True, text=True).stderr
+    first = float(levels.split("silence_end: ")[1].split()[0])
+    assert 0.1 < first < 0.7, levels
+    stepped = os.path.join(TMP, "stepped.mp4")
+    mc("record", "start", stepped, "--fixed", "--fps", 20)
+    mc("command", "playsound minecraft:block.note_block.bell master @s ~ ~ ~ 1 1")
+    mc("wait", "ticks", 30)
+    heard = mc("record", "stop")
+    assert heard["sound"]["peak_db"] > -30, heard
+    quiet = os.path.join(TMP, "quiet.mp4")
+    assert "sound" not in raw_json("record", quiet, "--seconds", 0.3, "--no-sound")
+    equal(streams(quiet), ["video"])
+    took = []
+    for more in ([], ["--no-sound"]):
+        begun = time.monotonic()
+        raw_json("record", quiet, "--seconds", 0.3, "--fixed", *more)
+        took.append(time.monotonic() - begun)
+    assert took[0] - took[1] < 0.8, f"the sound held up a film: {took}"
+    print("      ", loud["sound"], first, heard["sound"])
+
+
+@check
+def clean_pictures():
+    """--no-hud leaves out the hand and the outline of the block looked at."""
+    fresh()
+    mc("command", "time set noon")
+    mc("look", "--at", 0, 64, 2)
+    # The client hears the time once a second.
+    mc("wait", "ticks", 40)
+    without = shot("bare", "--no-hud", "--crop", 200, 100, 654, 380)
+    seen = shot("seen", "--crop", 200, 100, 654, 380)
+    mc("give", "minecraft:gold_block")
+    mc("wait", "ticks", 20)
+    held = shot("held", "--no-hud", "--crop", 200, 100, 654, 380)
+    assert mc("diff", without, held)["changed_pixels"] < 200, mc("diff", without, held)
+    assert mc("diff", without, seen)["changed_pixels"] > 200
+    # The next ordinary picture has them again.
+    assert mc("diff", held, shot("again", "--crop", 200, 100, 654, 380))["changed_pixels"] > 5000
+
+
+@check
+def moving_camera():
+    fresh()
+    mc("camera", "pose", 0.5, 70, -6, 0, 30)
+    try:
+        assert "camera" in mc("shot", "--out", os.path.join(TMP, "pose.png"))
+        begin = shot("begin", "--no-hud")
+        mc("camera", "pose", 0.5, 70, 6, 180, 30, "--over", 1)
+        middle = shot("middle", "--no-hud")
+        time.sleep(1.2)
+        end, still = shot("end", "--no-hud"), shot("still", "--no-hud")
+        changed = lambda a, b: mc("diff", a, b)["changed_pixels"]
+        assert changed(middle, end) > 1000 and changed(begin, end) > 1000 and changed(end, still) < changed(middle, end), (changed(middle, end), changed(end, still))
+    finally:
+        mc("camera", "reset")
+    turned = mc("look", 90, 0, "--over", 0.5)
+    equal(round(mc("state", "player")["yaw"]), 90)
+    assert turned["dispatched"]
+
+
 def raw_json(*args):
     return json.loads(raw(*args, timeout=45))
+
+
+@check
+def fixed_steps_while_leaving():
+    """Chunks that are still being made while the player leaves them do not hold up a fixed-step capture."""
+    fresh()
+    for i in range(4):
+        # Where nobody has been.
+        far = 100_000 + int(time.time()) % 50_000 * 100 + i * 4000
+        mc("teleport", far, 65, far)
+        mc("teleport", 0.5, 65, 0.5)
+        frames = raw_json("capture", "--frames", 10, "--fixed", "--fps", 20, "--crop", 0, 0, 32, 32, "--timeout", "20s")["frames"]
+        equal(len(frames) if isinstance(frames, list) else frames, 10)
 
 
 @check
@@ -588,16 +859,8 @@ def fixed_steps():
     print("      ", film)
 
 
-def ensure(command):
-    """Runs a command that fails when there is nothing left to do."""
-    try:
-        mc("command", command)
-    except Refused:
-        pass
-
-
 def kill_mobs():
-    ensure("kill @e[type=!player]")
+    mc("command", "kill @e[type=!player]")
 
 
 def clear_mobs():
@@ -605,6 +868,11 @@ def clear_mobs():
     kill_mobs()
     mc("step", 25)
     kill_mobs()  # What they dropped.
+
+
+def aside():
+    """Out of the herd's way but in hearing. The player pushes mobs whenever the client gets to it."""
+    mc("teleport", 0.5, 65, -6.5)
 
 
 def herd(seed, spawn="pig", ticks=100):
@@ -620,6 +888,7 @@ def herd(seed, spawn="pig", ticks=100):
 
 @check
 def seeded_mobs():
+    aside()
     mc("pause")
     first, second, other = herd(7), herd(7), herd(8)
     clear_mobs()
@@ -631,6 +900,7 @@ def seeded_mobs():
 
 @check
 def seeded_sounds():
+    aside()
     mc("pause")
     herds = []
     for seed in (7, 7, 8):
@@ -655,12 +925,12 @@ def seeded_sounds():
 def seeded_frames():
     mc("resume")
     kill_mobs()
-    ensure("fill -8 65 -8 12 70 12 air")
+    mc("command", "fill -8 65 -8 12 70 12 air")
     mc("teleport", 0.5, 65, 0.5, "--yaw", 0, "--pitch", 35)
-    ensure("setblock 0 64 3 lava")
+    mc("command", "setblock 0 64 3 lava")
     for x in (-1, 1):
         mc("setblock", x, 65, 3, "minecraft:campfire")
-    ensure("time set midnight")  # No clouds to speak of.
+    mc("command", "time set midnight")  # No clouds to speak of.
     mc("wait", "frames", 90)  # The sky fades there.
     films = []
     for seed in (5, 5, 6):
@@ -672,7 +942,7 @@ def seeded_frames():
     equal(same, 30)
     assert differ > 15
     mc("setblock", 0, 64, 3, "minecraft:grass_block")
-    ensure("time set day")
+    mc("command", "time set day")
 
 
 @check
@@ -857,7 +1127,7 @@ public interface TicksAccessor {
 
 @check
 def scenarios():
-    ensure("setblock 0 65 2 minecraft:air")
+    fresh()
     path = os.path.join(TMP, "good.mcdev")
     with open(path, "w") as f:
         f.write("""# opens a chest
@@ -875,15 +1145,37 @@ let before = cursor
 events --after {before}
 fails not_found state recipe fixture:none
 expect error.code == not_found
+command "tellraw @s {\\"text\\":\\"two words\\"}"
+try state recipe fixture:none
 """)
     result = mc("test", path)
-    assert result["passed"] and result["steps"] == 14, result
+    assert result["passed"] and result["steps"] == 16, result
+    # What try let pass is not lost.
+    equal([(i["line"], i["error"]["code"]) for i in result["ignored"]], [(17, "not_found")])
     bad = os.path.join(TMP, "bad.mcdev")
     with open(bad, "w") as f:
         f.write("state player\nexpect game_mode == adventure\n")
     done = subprocess.run([MCDEV, "test", bad], cwd=FIXTURE, capture_output=True)
     failure = json.loads(done.stdout)["failure"]
     assert done.returncode == 1 and failure["line"] == 2 and os.path.exists(failure["screenshot"]), done
+
+
+@check
+def batches():
+    fresh()
+    mc("setblock", 0, 65, 2, "minecraft:chest[facing=north]")
+    steps = ["interact 0 65 2", "wait screen minecraft:generic_9x3", "tree", "expect slots.0.id == 0", "click slot 0 --revision {revision}", "close", "state recipe fixture:none", "state"]
+
+    def lines(*args, **more):
+        done = subprocess.run([MCDEV, "batch", *args], cwd=FIXTURE, capture_output=True, text=True, **more)
+        return done.returncode, [json.loads(line) for line in done.stdout.splitlines()]
+
+    code, out = lines(*steps)
+    assert (code, len(out)) == (1, 7) and out[-1]["error"]["code"] == "not_found", out
+    code, out = lines("--keep-going", input="# from standard input\n" + "\n".join(steps))
+    assert (code, len(out)) == (1, 8) and out[-1]["result"]["minecraft"] == VERSION, out
+    code, out = lines("watch")
+    assert code == 1 and out[0]["error"]["code"] == "bad_request", out
 
 
 def main():

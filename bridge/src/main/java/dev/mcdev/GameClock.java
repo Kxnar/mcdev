@@ -30,6 +30,10 @@ public final class GameClock {
 		return server != null && server.isSameThread() ? serverNow : otherNow;
 	}
 
+	public static boolean held() {
+		return held;
+	}
+
 	/** Stops time. Returns the moment it stopped at. */
 	public static synchronized long hold() {
 		if (held) throw new Failure("busy", "another recording already controls the game's clock");

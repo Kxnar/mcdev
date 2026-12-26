@@ -6,6 +6,8 @@ import java.io.InputStream;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
@@ -44,7 +46,9 @@ public final class Substitutions {
 
 	/** Where Fabric looks for the packs a mod registers besides its own. */
 	private static final Pattern BUNDLED = Pattern.compile("resourcepacks/(.+?)/(?:assets|data)/.+");
+	private static final Pattern FILE = Pattern.compile("(?:resourcepacks/(?<bundled>.+?)/)?(?<type>assets|data)/(?<space>[^/]+)/(?<path>.+)");
 	private static final int FILES = 500;
+	private static final long STARTED = System.currentTimeMillis();
 
 	/** One of the project's resource source directories, the build output it is copied to and the packs bundled in it. */
 	private record Root(Path source, Path output, String mod, Set<String> bundled) {
@@ -70,8 +74,10 @@ public final class Substitutions {
 
 	private static final Map<Key, byte[]> ACTIVE = new ConcurrentHashMap<>();
 	private static CompletableFuture<List<Root>> roots = CompletableFuture.completedFuture(List.of());
-	/** Files the build copied unchanged into the launched mod. Only these can be replaced from source. */
-	private static final Set<String> PLAIN = ConcurrentHashMap.newKeySet();
+	/** Files the build copied unchanged into the launched mod, with what they held then. Only these can be replaced from source. */
+	private static final Map<String, byte[]> PLAIN = new ConcurrentHashMap<>();
+	/** What each file held when it was last applied. */
+	private static final Map<String, byte[]> LAST = new ConcurrentHashMap<>();
 	private static volatile String failed;
 
 	private Substitutions() {
@@ -96,7 +102,7 @@ public final class Substitutions {
 							Matcher pack = BUNDLED.matcher(relative);
 							if (pack.matches()) bundled.add(pack.group(1));
 							Path built = output.resolve(relative);
-							if (Files.isRegularFile(built) && Files.mismatch(file, built) == -1) PLAIN.add(relative);
+							if (Files.isRegularFile(built) && Files.mismatch(file, built) == -1) PLAIN.put(relative, digest(Files.readAllBytes(file)));
 						}
 					}
 				}
@@ -105,6 +111,14 @@ public final class Substitutions {
 			}
 			return found;
 		});
+	}
+
+	private static byte[] digest(byte[] bytes) {
+		try {
+			return MessageDigest.getInstance("SHA-256").digest(bytes);
+		} catch (NoSuchAlgorithmException e) {
+			throw new IllegalStateException(e);
+		}
 	}
 
 	private static String modOf(Path output) throws IOException {
@@ -155,6 +169,51 @@ public final class Substitutions {
 		return bundled;
 	}
 
+	/** An ID names the whole path, folder and extension included, which is easy to forget. */
+	private static String similar(Identifier id, PackType type) {
+		String name = stem(id.getPath());
+		List<String> found = PLAIN.keySet().stream().map(FILE::matcher).filter(Matcher::matches)
+				.filter(file -> file.group("type").equals(type.getDirectory()) && stem(file.group("path")).equals(name))
+				.map(file -> file.group("space") + ":" + file.group("path")).distinct().sorted().limit(3).toList();
+		return found.isEmpty() ? "" : ". Did you mean " + String.join(" or ", found) + "?";
+	}
+
+	private static String stem(String path) {
+		return path.substring(path.lastIndexOf('/') + 1).split("\\.", 2)[0];
+	}
+
+	/** The project's files that no longer hold what the game reads, and those among them that need a restart, with the reason. */
+	private static void edited(PackType type, String wanted, List<Source> found, List<Identifier> ids, JsonArray skipped) {
+		for (Root root : roots.join()) {
+			try (Stream<Path> files = Files.walk(root.source)) {
+				for (Path file : (Iterable<Path>) files.filter(f -> Files.isRegularFile(f, LinkOption.NOFOLLOW_LINKS)).sorted()::iterator) {
+					String relative = root.source.relativize(file).toString();
+					Matcher parts = FILE.matcher(relative);
+					if (!parts.matches() || !parts.group("type").equals(type.getDirectory())) continue;
+					String bundled = parts.group("bundled");
+					Identifier id = Identifier.tryParse(parts.group("space") + ":" + parts.group("path"));
+					if (id == null || wanted != null && !wanted.equals(bundled)) continue;
+					byte[] known = PLAIN.get(relative), last = LAST.get(relative);
+					if (known != null && Arrays.equals(last == null ? known : last, digest(Files.readAllBytes(file)))) continue;
+					try {
+						found.add(readSource(type, id, bundled));
+						ids.add(id);
+					} catch (Failure e) {
+						if (failed != null) throw e;
+						// A new file, or one the build changes, which differs without an edit. The others can still be applied.
+						if (known == null && Files.getLastModifiedTime(file).toMillis() < STARTED) continue;
+						JsonObject one = new JsonObject();
+						one.addProperty("file", relative);
+						one.addProperty("reason", e.getMessage());
+						skipped.add(one);
+					}
+				}
+			} catch (IOException e) {
+				throw new Failure("not_found", "could not read " + root.source + ": " + e.getMessage());
+			}
+		}
+	}
+
 	/** Reads the project's current copy of a resource and refuses anything it cannot place exactly. */
 	private static Source readSource(PackType type, Identifier id, String wanted) {
 		if (failed != null) throw restart("an earlier reload failed (" + failed + "), so restart before more edits");
@@ -165,8 +224,8 @@ public final class Substitutions {
 		List<Place> places = find(path, wanted);
 		if (places.isEmpty()) {
 			String deleted = wanted == null ? path : "resourcepacks/" + wanted + "/" + path;
-			if (PLAIN.contains(deleted)) throw restart(deleted + " was deleted");
-			throw new Failure("not_found", "no " + deleted + " in the project's resource directories");
+			if (PLAIN.containsKey(deleted)) throw restart(deleted + " was deleted");
+			throw new Failure("not_found", "no " + deleted + " in the project's resource directories" + similar(id, type));
 		}
 		String relative = places.get(0).relative;
 		if (places.size() > 1) throw restart(relative + " exists in several source directories");
@@ -174,7 +233,7 @@ public final class Substitutions {
 		Path file = root.source.resolve(relative);
 		try {
 			if (!file.toRealPath().equals(file) || !Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) throw restart(relative + " is reached through a link");
-			if (!PLAIN.contains(relative)) throw restart(relative + " is new or is changed by the build");
+			if (!PLAIN.containsKey(relative)) throw restart(relative + " is new or is changed by the build");
 			if (root.mod == null) throw restart("no loaded mod uses " + root.output);
 			if (Files.size(file) > SIZE_LIMIT) throw Failure.badRequest(relative + " is too large");
 			return new Source(file, root.mod, places.get(0).bundled, Files.readAllBytes(file));
@@ -196,12 +255,26 @@ public final class Substitutions {
 				.orElseThrow(() -> new Failure("not_loaded", "the game does not use " + id + " from resourcepacks/" + source.bundled + ". Is that pack registered and turned on?"));
 	}
 
-	/** Checks that the project's packs supply these files now and that nothing overrides them. Changes nothing. */
-	public static List<Edit> prepare(PackType type, Args args, ResourceManager manager, Predicate<Identifier> merged) {
+	/**
+	 * Checks that the project's packs supply these files now and that nothing overrides them. Changes nothing.
+	 * Without an ID it takes every edited file, and lists the ones that need a restart in skipped.
+	 */
+	public static List<Edit> prepare(PackType type, Args args, ResourceManager manager, Predicate<Identifier> merged, JsonArray skipped) {
 		String wanted = args.string("pack", null);
 		List<Edit> out = new ArrayList<>();
-		for (Identifier id : args.idOrIds(FILES)) {
-			Source source = readSource(type, id, wanted);
+		List<Identifier> ids = new ArrayList<>();
+		List<Source> sources = new ArrayList<>();
+		if (args.has("id") || args.has("ids")) {
+			for (Identifier id : args.idOrIds(FILES)) {
+				ids.add(id);
+				sources.add(readSource(type, id, wanted));
+			}
+		} else {
+			edited(type, wanted, sources, ids, skipped);
+		}
+		for (int i = 0; i < ids.size(); i++) {
+			Identifier id = ids.get(i);
+			Source source = sources.get(i);
 			List<Resource> stack = manager.getResourceStack(id);
 			String pack = packOf(source, id, stack);
 			String winner = stack.get(stack.size() - 1).sourcePackId();
@@ -214,6 +287,28 @@ public final class Substitutions {
 	/** Puts the edits in place. */
 	public static List<Applied> put(List<Edit> edits) {
 		return edits.stream().map(edit -> new Applied(edit, ACTIVE.put(edit.key(), edit.bytes))).toList();
+	}
+
+	/** Remembers what is in use now, so that a later reload finds what was edited since. */
+	public static void applied(List<Applied> applied) {
+		for (Applied one : applied) {
+			for (Root root : roots.join()) {
+				if (one.edit.file.startsWith(root.source)) LAST.put(root.source.relativize(one.edit.file).toString(), digest(one.edit.bytes));
+			}
+		}
+	}
+
+	/** The answer when no file was edited, or only ones that need a restart. */
+	public static JsonObject nothing(JsonArray skipped) {
+		if (!skipped.isEmpty()) {
+			JsonObject detail = new JsonObject();
+			detail.add("files", skipped);
+			throw new Failure("restart_required", skipped.get(0).getAsJsonObject().get("reason").getAsString() + (skipped.size() > 1 ? ", and " + (skipped.size() - 1) + " more" : ""), detail);
+		}
+		JsonObject out = new JsonObject();
+		out.add("files", new JsonArray());
+		out.addProperty("changed", false);
+		return out;
 	}
 
 	/** Backs out edits that failed to apply. The game may be in a mixed state, so further edits need a restart. */

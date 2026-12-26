@@ -1,6 +1,7 @@
 package dev.mcdev;
 
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Supplier;
 
 import com.google.gson.JsonObject;
 import net.minecraft.server.MinecraftServer;
@@ -78,6 +79,55 @@ final class Clock {
 					if (World.loaded()) Mc.ticks(World.server()).stopStepping();
 				});
 				throw e;
+			}
+		});
+	}
+
+	/** Lets this many ticks pass. A paused world runs exactly these and is paused again. */
+	static JsonObject pass(Call call) {
+		int count = call.args.integer("ticks", 1, 1_728_000);
+		boolean paused = World.THREAD.run(call, () -> {
+			MinecraftServer server = World.server();
+			requireRunningLoop(server);
+			return Mc.ticks(server).isFrozen();
+		});
+		if (paused) return step(call);
+		long before = World.THREAD.run(call, () -> World.tick(World.server()));
+		return World.THREAD.await(call, () -> "the ticks did not pass in time", () -> {
+			MinecraftServer server = World.server();
+			requireRunningLoop(server);
+			long ran = World.tick(server) - before;
+			if (ran < count) {
+				if (Mc.ticks(server).isFrozen()) throw new Failure("paused", "the simulation was paused after " + ran + " of " + count + " ticks");
+				return null;
+			}
+			JsonObject out = status(server);
+			out.addProperty("before", before);
+			out.addProperty("ran", ran);
+			return out;
+		});
+	}
+
+	/** Runs the body with ticks at another rate and puts the previous one back, on the server thread and before any later tick. */
+	static JsonObject atRate(Call call, float rate, Supplier<JsonObject> body) {
+		return Router.exclusively(ACTIVE, call, () -> {
+			float[] previous = {-1};
+			try {
+				World.THREAD.run(call, () -> {
+					MinecraftServer server = World.server();
+					requireRunningLoop(server);
+					var ticks = Mc.ticks(server);
+					if (ticks.isFrozen()) throw new Failure("paused", "the simulation is paused, run resume first or use step");
+					if (ticks.isSprinting()) throw new Failure("busy", "a tick sprint is already running");
+					previous[0] = ticks.tickrate();
+					ticks.setTickRate(rate);
+					return true;
+				});
+				return body.get();
+			} finally {
+				World.THREAD.cleanUp(() -> {
+					if (previous[0] >= 0 && World.loaded()) Mc.ticks(World.server()).setTickRate(previous[0]);
+				});
 			}
 		});
 	}

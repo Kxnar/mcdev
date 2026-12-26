@@ -120,7 +120,7 @@ impl Run {
     pub fn not_running(&self) -> Error {
         Error::new(
             "not_running",
-            format!("no game is running for {} (run {}, {})", self.root.display(), self.name, self.dir.display()),
+            format!("no game is running for {} (run {}, {}). `mcdev start` starts one", self.root.display(), self.name, self.dir.display()),
         )
     }
 }

@@ -1,6 +1,6 @@
 //! One request per connection to the running game.
 
-use crate::request::{ActAction, RecordAction, Request, ShotAction, WaitFor};
+use crate::request::{ActAction, RecordAction, Request, ShotAction, WaitFor, WorldAction};
 use crate::run::{Run, lock_holder};
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -70,6 +70,7 @@ fn default_timeout(request: &Request) -> Duration {
         Request::State(_) | Request::Tree(_) => seconds(10),
         Request::Act(a) if a.action == Some(ActAction::Follow) => seconds(20) + ticks(a.ticks.or(Some(200))),
         Request::Act(a) => seconds(30) + ticks(a.ticks),
+        Request::World(w) if w.action == Some(WorldAction::Reset) => seconds(120),
         Request::World(_) => seconds(60),
         Request::Wait(w) if w.condition == Some(WaitFor::Ready) => seconds(180),
         Request::Wait(w) => seconds(30) + ticks(w.ticks),
@@ -94,11 +95,13 @@ pub fn timeout(request: &Request) -> Result<Duration, Error> {
 }
 
 /// What the game sends before its result.
-enum Part<'a> {
+pub enum Part<'a> {
     /// A PNG and the frame it shows.
     Png(Value, Vec<u8>),
     /// A video frame: the format, its place in the video and four bytes a pixel.
     Raw(&'a Value, u64, Vec<u8>),
+    /// The next stretch of a recording's sound, as 16-bit stereo at 48 kHz.
+    Sound(Vec<u8>),
 }
 
 /// What a request returned besides its JSON result.
@@ -145,6 +148,7 @@ fn exchange(stream: &mut UnixStream, request: &Request, timeout: Duration, mut p
                 let index = u64::from_be_bytes(body.try_into().expect("eight bytes are left"));
                 part(Part::Raw(about.as_ref().unwrap_or(&Value::Null), index, pixels))?;
             }
+            (b'A', pcm) => part(Part::Sound(pcm))?,
             _ => return Err(io::Error::other("unexpected reply")),
         }
     }
@@ -188,12 +192,9 @@ impl Captures {
     }
 }
 
-/// Sends a request that is answered with video frames.
-pub fn stream(run: &Run, request: &Request, cancel: &Cancel, mut frame: impl FnMut(&Value, u64, Vec<u8>) -> io::Result<()>) -> Result<Value, Error> {
-    transact(run, request, cancel, |part| match part {
-        Part::Raw(about, index, pixels) => frame(about, index, pixels),
-        Part::Png(..) => Err(io::Error::other("unexpected image")),
-    })
+/// Sends a request that is answered with a video's frames and sound.
+pub fn stream(run: &Run, request: &Request, cancel: &Cancel, part: impl FnMut(Part) -> io::Result<()>) -> Result<Value, Error> {
+    transact(run, request, cancel, part)
 }
 
 pub fn send(run: &Run, request: &Request, cancel: &Cancel) -> Result<(Value, Images), Error> {
@@ -208,7 +209,7 @@ pub fn send(run: &Run, request: &Request, cancel: &Cancel) -> Result<(Value, Ima
             images = Images::One(png);
             Ok(())
         }
-        (Part::Raw(..), _) => Err(io::Error::other("unexpected video")),
+        (Part::Raw(..) | Part::Sound(_), _) => Err(io::Error::other("unexpected video")),
     });
     if let (Err(_), Some(captures)) = (&sent, &captures) {
         // Leaves nothing behind if the request failed at once.
@@ -224,21 +225,11 @@ pub fn send(run: &Run, request: &Request, cancel: &Cancel) -> Result<(Value, Ima
 
 fn transact(run: &Run, request: &Request, cancel: &Cancel, part: impl FnMut(Part) -> io::Result<()>) -> Result<Value, Error> {
     let deadline = Instant::now() + timeout(request)?;
-    let mut stream = loop {
-        let attempt = if run.check()? { UnixStream::connect(run.socket()) } else { Err(io::ErrorKind::NotFound.into()) };
-        match attempt {
-            Ok(stream) => break stream,
-            // Only waiting for the game may outlast its startup. Anything else says so at once.
-            Err(_) if request.is_wait_ready() && Instant::now() < deadline => {
-                if cancel.is_cancelled() {
-                    return Err(Error::new("cancelled", "cancelled"));
-                }
-                sleep(Duration::from_millis(200));
-            }
-            Err(e) if matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused) => return Err(run.not_running()),
-            Err(e) => return Err(Error::new("connection_failed", format!("{}: {e}", run.socket().display()))),
-        }
-    };
+    let attempt = if run.check()? { UnixStream::connect(run.socket()) } else { Err(io::ErrorKind::NotFound.into()) };
+    let mut stream = attempt.map_err(|e| match e.kind() {
+        io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused => run.not_running(),
+        _ => Error::new("connection_failed", format!("{}: {e}", run.socket().display())),
+    })?;
     let lost = |e: io::Error| {
         if cancel.is_cancelled() {
             return Error::new("cancelled", "cancelled");

@@ -23,9 +23,9 @@ public final class Router {
 
 	private enum Side { SERVER, CLIENT }
 
-	private enum WorldAction { COMMAND, TELEPORT, SETBLOCK, GIVE, SEED, SAVE, STOP }
+	private enum WorldAction { COMMAND, TELEPORT, SETBLOCK, GIVE, SEED, SAVE, RESET, STOP }
 
-	private enum WaitFor { READY, SCREEN, BLOCK, EVENT, SOUND, PAUSE, STEP, RESUME, TICK_RATE, FRAMES }
+	private enum WaitFor { READY, TICKS, UNTIL, SCREEN, BLOCK, EVENT, SOUND, PAUSE, STEP, RESUME, TICK_RATE, FRAMES }
 
 	private enum ReloadAction { ASSETS, DATA, JAVA, TWEAK_LIST, TWEAK_SET, TWEAK_RESET }
 
@@ -108,12 +108,12 @@ public final class Router {
 			case BLOCK -> args.only("pos", "dimension", "side");
 			case INVENTORY -> args.only("pos", "dimension", "side");
 			case ENTITY -> args.only("uuid");
-			case EVENTS -> args.only("after", "limit");
+			case EVENTS -> args.only("after", "limit", "event");
 			case SOUNDS -> args.only("id", "after", "limit");
 			case TARGET, PERFORMANCE -> args.only();
 			case ENVIRONMENT -> args.only("pos", "dimension");
 			case REGION -> args.only("pos", "to", "dimension");
-			case NEARBY -> args.only("radius", "limit");
+			case NEARBY -> args.only("radius", "limit", "type", "pos");
 			case NBT -> args.only("pos", "uuid", "dimension");
 			case COMPONENTS -> args.only("slot", "revision", "side");
 			case REGISTRY -> args.only("registry", "id", "namespace", "limit");
@@ -126,7 +126,7 @@ public final class Router {
 			case SUMMARY -> summary(call);
 			case EVENTS -> {
 				if (!World.loaded()) throw GameThread.notReady("server");
-				yield Bridge.EVENTS.read("any", args.string("after", null), args.integer("limit", 1, 1000, 100));
+				yield Bridge.EVENTS.read(args.string("event", "any"), args.string("after", null), args.integer("limit", 1, 1000, 100));
 			}
 			case PERFORMANCE -> {
 				JsonObject out = new JsonObject();
@@ -149,7 +149,7 @@ public final class Router {
 				yield Reads.environment(World.level(args), pos);
 			}
 			case REGION -> Reads.region(World.level(args), args.pos("pos"), args.pos("to"));
-			case NEARBY -> Reads.nearby(World.player(), args.number("radius", 0, 256, 8), args.integer("limit", 1, 1000, 100));
+			case NEARBY -> Reads.nearby(args, args.number("radius", 0, 256, 8), args.integer("limit", 1, 1000, 100));
 			case NBT -> args.has("uuid")
 					? Reads.entityNbt(Reads.findEntity(World.server().getAllLevels(), args.string("uuid")))
 					: Reads.blockNbt(World.level(args), args.pos("pos"));
@@ -167,6 +167,7 @@ public final class Router {
 		out.addProperty("kind", FabricLoader.getInstance().getEnvironmentType().name().toLowerCase(java.util.Locale.ROOT));
 		out.addProperty("java_reload", JavaReload.flexibleHere() ? "any change" : "method bodies");
 		out.addProperty("world_loaded", World.loaded());
+		out.addProperty("terrain", Terrain.ofRun().toString());
 		if (World.loaded()) {
 			out.add("server", World.THREAD.run(call, () -> {
 				MinecraftServer server = World.server();
@@ -189,23 +190,39 @@ public final class Router {
 		Args args = call.args;
 		WorldAction action = args.choice("action", WorldAction.class, null);
 		switch (action) {
-			case COMMAND -> args.only("command");
+			case COMMAND -> args.only("command", "side");
 			case TELEPORT -> args.only("to", "yaw", "pitch", "dimension");
 			case SETBLOCK -> args.only("pos", "block", "dimension");
 			case GIVE -> args.only("item", "count");
 			case SEED -> args.only("seed");
-			case SAVE, STOP -> args.only();
+			case SAVE, RESET, STOP -> args.only();
 		}
 		if (action == WorldAction.STOP) return stop(call);
 		if (action == WorldAction.SEED) return exclusively(MUTATION, call, () -> Randomness.seed(call, args.integer("seed", 0, Integer.MAX_VALUE)));
+		if (action == WorldAction.RESET) return exclusively(MUTATION, call, () -> reset(call));
+		if (action == WorldAction.TELEPORT) return exclusively(MUTATION, call, () -> teleport(call));
+		if (action == WorldAction.COMMAND && args.choice("side", Side.class, Side.SERVER) == Side.CLIENT) return exclusively(MUTATION, call, () -> client().command(call, args.string("command")));
 		return exclusively(MUTATION, call, () -> World.THREAD.run(call, () -> switch (action) {
 			case COMMAND -> Commands.run(args.string("command"));
-			case TELEPORT -> Commands.teleport(args);
 			case SETBLOCK -> Commands.setBlock(args);
 			case GIVE -> Commands.give(args);
 			case SAVE -> save();
-			case SEED, STOP -> throw new IllegalStateException();
+			case TELEPORT, SEED, RESET, STOP -> throw new IllegalStateException();
 		}));
+	}
+
+	private static JsonObject reset(Call call) {
+		if (client == null) throw new Failure("client_required", "a dedicated server cannot replace its world while it runs. Use stop, then start --server --fresh");
+		World.THREAD.run(call, World::server);
+		client.reset(call);
+		return summary(call);
+	}
+
+	/** Ends where the player can act and be seen, which takes a while in terrain nobody has been to. */
+	private static JsonObject teleport(Call call) {
+		JsonObject out = World.THREAD.run(call, () -> Commands.teleport(call.args));
+		if (client != null && !client.arrived(call)) out.addProperty("warning", "the terrain there is still loading");
+		return out;
 	}
 
 	private static JsonObject save() {
@@ -261,7 +278,8 @@ public final class Router {
 			case BLOCK -> args.only("pos", "block", "dimension");
 			case EVENT -> args.only("event", "after");
 			case SOUND -> args.only("sound", "after");
-			case STEP -> args.only("ticks");
+			case STEP, TICKS -> args.only("ticks");
+			case UNTIL -> args.only("command", "result", "ticks", "rate");
 			case TICK_RATE -> args.only("rate", "ticks");
 			case FRAMES -> args.only("frames");
 		}
@@ -271,6 +289,8 @@ public final class Router {
 				else World.awaitServerReady(call);
 				yield summary(call);
 			}
+			case TICKS -> Clock.pass(call);
+			case UNTIL -> Commands.awaitCommand(call);
 			case SCREEN -> client().awaitScreen(call);
 			case BLOCK -> Commands.awaitBlock(call);
 			case EVENT -> awaitEvent(call);

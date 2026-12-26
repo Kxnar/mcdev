@@ -11,6 +11,8 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 abstract class GameRendererMixin {
 	@Inject(method = "render", at = @At("HEAD"))
 	private void mcdev$begin(CallbackInfo info) {
+		//? if <26.1
+		/*Frames.begin();*/
 		Frames.drawing(true);
 	}
 

@@ -3,5 +3,6 @@
 	"package": "fixture.mixin",
 	"compatibilityLevel": "JAVA_17",
 	"mixins": ["MinecraftServerMixin"],
+	"client": ["MinecraftMixin"],
 	"injectors": { "defaultRequire": 1 }
 }

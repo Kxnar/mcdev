@@ -13,6 +13,15 @@ public interface ClientSide {
 
 	void awaitReady(Call call);
 
+	/** Replaces the test world with a new one and returns once that is ready. */
+	void reset(Call call);
+
+	/** Waits for the terrain around the player. False if it takes longer than the request has. */
+	boolean arrived(Call call);
+
+	/** Runs a command where client-side ones are found too. */
+	JsonElement command(Call call, String command);
+
 	JsonElement state(Call call, String target);
 
 	JsonElement tree(Call call);

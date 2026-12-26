@@ -16,5 +16,6 @@ for libs in bridge/versions/*/build/libs; do
 done
 install -m 644 dev.gradle dist/dev.gradle
 install -m 755 get-jbr.sh dist/get-jbr.sh
+install -m 644 GUIDE.md dist/GUIDE.md
 echo "Built $PWD/dist"
 echo "export MCDEV_HOME=$PWD/dist PATH=$PWD/dist/bin:\$PATH"

@@ -78,7 +78,7 @@ public final class Events {
 		}
 	}
 
-	/** Matching events after the cursor, oldest first. With no cursor, the most recent ones. Any means all but sounds, of which there are too many. */
+	/** Events of a kind, or of several separated by commas, after the cursor, oldest first. With no cursor, the most recent ones. Any means all but sounds, of which there are too many. */
 	public JsonObject read(String kind, String cursor, int limit) {
 		return this.read(kind, event -> true, cursor, limit);
 	}
@@ -89,12 +89,13 @@ public final class Events {
 	}
 
 	private synchronized JsonObject read(String kind, Predicate<JsonObject> wanted, String cursor, int limit) {
-		if (!kind.equals("any") && !KINDS.contains(kind)) throw Failure.badRequest("unknown event type " + kind + ", expected any, " + String.join(", ", KINDS));
+		List<String> kinds = List.of(kind.split(","));
+		for (String one : kinds) if (!one.equals("any") && !KINDS.contains(one)) throw Failure.badRequest("unknown event type " + one + ", expected any, " + String.join(", ", KINDS));
 		long after = cursor == null ? 0 : this.after(cursor);
 		List<Event> found = new ArrayList<>();
 		JsonArray dropped = new JsonArray();
 		this.rings.forEach((name, ring) -> {
-			if (kind.equals("any") ? name.equals("sound") : !kind.equals(name)) return;
+			if (!kinds.contains(name) && (name.equals("sound") || !kinds.contains("any"))) return;
 			if (ring.lastDropped > after) dropped.add(name);
 			for (Event event : ring.events) if (event.seq > after && wanted.test(event.json)) found.add(event);
 		});

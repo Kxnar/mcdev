@@ -2,12 +2,12 @@
 """Checks who may start and stop what, over real stdio MCP but with stand-ins for Gradle and Minecraft.
 
 Needs only a built mcdev (MCDEV, by default dist/bin/mcdev). Every check has its own project and runs at the
-same time as the others. Takes under half a minute. Names select checks.
+same time as the others. Takes about half a minute. Names select checks.
 """
 import hashlib, json, os, shutil, signal, subprocess, sys, tempfile, time, traceback
 from concurrent.futures import ThreadPoolExecutor
 
-from mcp import HERE, Server
+from mcp import HERE, MCDEV, Server
 
 CHECKS = []
 
@@ -49,6 +49,12 @@ class Project:
 
     def server(self):
         return Server(self.root, **self.env)
+
+    def cli(self, *args, code=0):
+        """What the command line prints, or its error."""
+        done = subprocess.run([MCDEV, *args], cwd=self.root, env={**os.environ, **self.env}, capture_output=True, text=True, timeout=60)
+        assert done.returncode == code, (args, done.stdout, done.stderr)
+        return json.loads(done.stderr)["error"] if code else json.loads(done.stdout)
 
     def run(self, name):
         digest = hashlib.sha256(f"{self.root}\0{name}".encode()).hexdigest()[:12]
@@ -102,7 +108,7 @@ def a_launch_is_ready_and_stops(project):
 @check
 def nothing_can_be_added_to_the_command(project):
     server = project.server()
-    for extra in ("args", "task", "jvm_args", "env", "command"):
+    for extra in ("window", "args", "task", "jvm_args", "env", "command"):
         server.refused("bad_request", "mc_run", action="start", **{extra: "x"})
     for name in ("../x", "a b", "", "x" * 25):
         server.refused("bad_run", "mc_run", action="start", name=name)
@@ -235,6 +241,106 @@ def stopping_from_the_game_ends_the_launch(project):
     assert server.call("mc_world", action="stop")["exited"]
     until(lambda: server.call("mc_run", action="status")["state"] == "exited", "the launch ends")
     project.gone()
+
+
+@check
+def the_command_line_starts_and_stops(project):
+    assert "mcdev start" in project.cli("state", code=1)["message"]
+    began = project.cli("start")
+    assert began["started"] and began["state"] == "building", began
+    assert project.cli("wait", "ready")["ready"]
+    game = project.cli("state")["pid"]
+    again = project.cli("start", "--size", "1280x720")
+    assert not again["started"] and again["state"] == "ready" and "ignored" in again["warning"], again
+    # An MCP server can use it but not end it.
+    server = project.server()
+    assert server.call("mc_run", action="status")["owner"] == "external"
+    server.refused("not_owner", "mc_run", action="stop")
+    server.disconnect()
+    assert alive(game)
+    assert project.cli("stop")["exited"]
+    assert not alive(game) and not project.processes()
+    # The next start finds nothing in its way.
+    assert project.cli("start", "--wait", "--size", "1280x720", "--seed", "7", "--fresh")["ready"]["ready"]
+    project.cli("stop")
+    first, second = project.launches()
+    assert first["env"] == {"MCDEV_RUN": "default", "MCDEV_HEADLESS": "1"} and first["args"][-1] == "runClient", first
+    assert second["env"] == {"MCDEV_RUN": "default", "MCDEV_HEADLESS": "1", "MCDEV_SIZE": "1280x720", "MCDEV_TERRAIN": "normal 7", "MCDEV_FRESH": "1"}, second
+
+
+@check
+def the_command_line_tells_a_failed_build_at_once(project):
+    project.mode("fail")
+    project.cli("start")
+    begun = time.monotonic()
+    error = project.cli("wait", "ready", code=1)
+    assert error["code"] == "startup_failed" and "BUILD FAILED" in error["detail"]["output"], error
+    # Also if it failed before anyone waited.
+    assert project.cli("wait", "ready", code=1)["code"] == "startup_failed"
+    assert project.cli("start", "--wait", code=1)["code"] == "startup_failed"
+    assert time.monotonic() - begun < 10
+    project.mode("game")
+    assert project.cli("start", "--wait", "--server")["ready"]["ready"]
+    assert project.launches()[-1]["args"][-1] == "runServer"
+    project.cli("stop")
+
+
+@check
+def a_launch_ends_while_it_builds(project):
+    project.mode("slow")
+    project.cli("start")
+    until(project.launches, "Gradle starts")
+    assert "still being built" in project.cli("state", code=1)["message"]
+    assert project.cli("wait", "ready", "--timeout", "300ms", code=1)["detail"]["state"] == "building"
+    assert "stopped" in project.cli("stop")
+    assert not project.processes()
+    assert project.cli("stop", code=1)["code"] == "not_running"
+
+
+@check
+def waiting_for_nothing_ends(project):
+    begun = time.monotonic()
+    assert project.cli("wait", "ready", code=1)["code"] == "not_running"
+    assert 25 < time.monotonic() - begun < 45
+
+
+@check
+def a_crash_is_called_one(project):
+    project.cli("start", "--wait")
+    error = project.cli("use", code=1)
+    assert error["code"] == "crashed" and "NullPointerException: because it is null" in error["message"], error
+    assert "fresh start" in error["message"] and error["detail"]["last_java_reload"] == {"replaced": "a.B, a.C", "seconds_before": 2}, error
+    project.gone()
+    # Later commands say it too, until something else is started.
+    assert project.cli("state", code=1)["code"] == "crashed"
+    project.mode("slow")
+    project.cli("start")
+    assert project.cli("state", code=1)["code"] == "not_running"
+    project.cli("stop")
+
+
+@check
+def a_batch_is_one_call(project):
+    server = project.server()
+    server.call("mc_run", action="start")
+    server.call("mc_wait", **{"for": "ready"})
+    done = server.call("mc_batch", commands=["state", "let game = pid", "expect pid == {game}", "wait ready"])
+    assert [next(k for k in s if k != "step") for s in done["steps"]] == ["result", "ok", "ok", "result"], done
+    failed = server.refused("batch_failed", "mc_batch", commands=["state", "expect pid == 0", "state"])
+    assert failed.detail["steps"][-1]["error"]["code"] == "expectation_failed" and failed.detail["not_run"] == 1, failed
+    server.call("mc_run", action="stop")
+
+
+@check
+def a_failed_recording_is_told_once(project):
+    server = project.server()
+    server.call("mc_run", action="start")
+    server.call("mc_wait", **{"for": "ready"})
+    with open(os.path.join(project.run("default"), "recording.json"), "w") as note:
+        json.dump({"state": "failed", "pid": 1, "error": {"code": "connection_lost", "message": "gone"}}, note)
+    server.refused("connection_lost", "mc_record", action="stop")
+    server.refused("not_recording", "mc_record", action="stop")
+    server.call("mc_run", action="stop")
 
 
 def perform(body):

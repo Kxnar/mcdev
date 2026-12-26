@@ -21,30 +21,32 @@ macro_rules! args {
 }
 
 macro_rules! names {
-    ($name:ident { $($variant:ident),* $(,)? }) => {
+    ($name:ident { $($(#[$meta:meta])* $variant:ident),* $(,)? }) => {
         #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
         #[serde(rename_all = "snake_case")]
-        pub enum $name { $($variant),* }
+        pub enum $name { $($(#[$meta])* $variant),* }
     };
 }
 
 names!(StateTarget {
-    Summary, Player, Block, Inventory, Entity, Events, Target, Environment, Region, Nearby, Nbt,
+    Summary, Player, Block, Inventory, Entity, Events, Target, Environment, Region,
+    #[serde(alias = "entities")] Nearby, Nbt,
     Components, Registry, Tag, Recipe, Resource, Sounds, Performance, Logs,
 });
 names!(Side { Server, Client });
+names!(Ground { Flat, Normal });
 names!(TreeView { Screen, Tooltip });
 names!(ActAction {
     Look, Move, Use, Attack, Place, Interact, Key, Close, Click, Type, Hover, Drag, Scroll, Dig, Goto, Follow,
 });
-names!(WorldAction { Command, Teleport, Setblock, Give, Seed, Save, Stop });
-names!(WaitFor { Ready, Screen, Block, Event, Sound, Pause, Step, Resume, TickRate, Frames });
+names!(WorldAction { Command, Teleport, Setblock, Give, Seed, Save, Reset, Stop });
+names!(WaitFor { Ready, Ticks, Until, Screen, Block, Event, Sound, Pause, Step, Resume, TickRate, Frames });
 names!(ShotAction { Shot, Capture, Orbit, Pose, CameraReset, Hitboxes, ChunkBorders, Highlight, ClearHighlights });
 names!(RecordAction { Record, Start, Stop });
 names!(TraceAction { Start, Stop });
 names!(LaunchAction { Start, Status, Stop, Select });
 names!(Stage { Final, World, Ui });
-names!(ReloadAction { Assets, Data, Java, TweakList, TweakSet, TweakReset });
+names!(ReloadAction { Assets, Data, Java, TweakList, TweakSet, TweakReset, Changed });
 /// Least severe first.
 #[derive(Clone, Copy, Debug, PartialEq, PartialOrd, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -66,18 +68,25 @@ args!(State {
     /// of the last frames and tick times. logs reads the log and newest crash report from disk, also
     /// after the game ended.
     target: StateTarget,
-    /// Block position for block, inventory, environment, nbt, or the first corner of region. inventory without a position reads the player.
+    /// Block position for block, inventory, environment, nbt, the centre of nearby, or the first corner of region.
+    /// inventory without a position reads the player.
     pos: Pos,
     /// Opposite inclusive corner for region (at most 4096 blocks).
     to: Pos,
     /// Entity UUID for entity or nbt.
+    #[serde(alias = "entity")]
     uuid: String,
     /// Dimension ID. Defaults to the player's dimension, or the overworld without a player.
     dimension: String,
     /// Read the authoritative server (default) or what the client currently sees. Supported by player, block, inventory and components.
     side: Side,
-    /// Radius in blocks for nearby.
+    /// Radius in blocks for nearby, which lists the entities around the player or pos.
     radius: f64,
+    /// Entity type for nearby, such as minecraft:pig.
+    #[serde(rename = "type")]
+    entity_type: String,
+    /// Event types for events, separated by commas: screen, block, pickup, damage, death, chat.
+    event: String,
     /// Registry for registry or tag, such as item or minecraft:item.
     registry: String,
     /// Tag, recipe or resource file ID, or one registry entry. With sounds, only this one.
@@ -144,24 +153,34 @@ args!(Act {
     revision: i64,
     button: Button,
     /// Keys to hold meanwhile, such as shift, control or alt.
+    #[serde(alias = "hold")]
     modifiers: Vec<String>,
     /// Two clicks in quick succession.
     double: bool,
     key: String,
     text: String,
+    /// With type: replace what the text field holds instead of adding to it.
+    replace: bool,
+    /// With look: turn smoothly for this many seconds.
+    over: f64,
     /// Scroll steps, positive is up. Without an open screen this moves the hotbar selection.
     amount: f64,
-    /// Entity to interact with, attack or follow.
+    /// Entity to look at, interact with, attack or follow.
+    #[serde(alias = "entity")]
     uuid: String,
 });
 
 args!(World {
     /// command runs a Minecraft command as the player, or as the console without one. teleport,
     /// setblock and give are shortcuts. seed makes mobs, particles, drops and everything else random
-    /// repeat: pause, build the scene, seed, then step. save saves the world. stop saves and shuts the game down.
+    /// repeat: pause, build the scene, seed, then step. save saves the world. reset deletes the test world and everything
+    /// in it, the player's items too, and starts a new one in the same game, in a few seconds. stop saves and shuts the
+    /// game down.
     action: WorldAction,
     /// Command text, without a leading slash.
     command: String,
+    /// client also finds commands that a mod registers on the client. server is the default.
+    side: Side,
     /// Teleport destination. The feet are placed here.
     to: [f64; 3],
     yaw: f32,
@@ -179,7 +198,9 @@ args!(World {
 });
 
 args!(Wait {
-    /// ready: world loaded and, on a client, a player and a rendered frame. screen, block, event:
+    /// ready: world loaded and, on a client, a player and a rendered frame. ticks: let `ticks` game ticks pass, also in
+    /// a paused world. until: repeat `command` every tick until it succeeds, or until its result matches `result`, and
+    /// fail with not_met after `ticks` or at the timeout. With `rate` faster than real time. screen, block, event:
     /// that condition. sound: one the player can hear. pause, step, resume: freeze server simulation, run exactly `ticks` more
     /// ticks, continue. tick_rate: run `ticks` ticks at up to `rate` per second. frames: let the
     /// client draw `frames` more frames and return their times.
@@ -190,13 +211,19 @@ args!(Wait {
     pos: Pos,
     /// Block ID to wait for at pos.
     block: String,
-    /// Event type: screen, block, pickup, damage, death, chat, or any.
+    /// Command for until: a condition such as "if block 0 65 2 example:lamp[lit=true]", or any other command.
+    command: String,
+    /// With until: the result to wait for, a number or a range such as 5.. or 1..3.
+    result: String,
+    /// Event type: screen, block, pickup, damage, death, chat, or any. Several are separated by commas.
     event: String,
     /// Sound ID such as minecraft:block.chest.open, whichever of its files is picked. Omit for any.
     sound: String,
     /// Event cursor, also from sounds. Retained events after it match immediately.
     after: String,
+    /// Game ticks to pass, or for until the most to wait.
     ticks: u32,
+    /// Ticks per second for tick_rate and until, up to 10000.
     rate: f32,
     /// Frames for frames.
     frames: u32,
@@ -226,6 +253,7 @@ args!(Shot {
     /// Block to orbit or highlight.
     pos: Pos,
     /// Entity to highlight.
+    #[serde(alias = "entity")]
     uuid: String,
     /// Camera position for pose.
     at: [f64; 3],
@@ -239,6 +267,10 @@ args!(Shot {
     on: bool,
     /// How long a camera, overlay or highlight lasts, 60 by default.
     seconds: f32,
+    /// With pose: move there smoothly for this many seconds, from the last pose or the player's eyes.
+    over: f32,
+    /// With shot: write the PNG to this file, relative to the project, instead of returning it.
+    out: String,
 });
 
 args!(Record {
@@ -259,6 +291,9 @@ args!(Record {
     fixed: bool,
     /// With fixed: seed all randomness first, so the same scene gives the same film.
     seed: u32,
+    /// false leaves the sound out. Otherwise the video has what the player hears, and the reply says how loud it is.
+    /// Not available from a game with a window.
+    sound: bool,
 });
 
 args!(Trace {
@@ -271,7 +306,8 @@ args!(Trace {
 
 args!(Reload {
     /// assets: a client resource file. data: a server data file. Both read the project's source
-    /// file and report when the new content is in use, with one reload for all of ids. java: compile edited sources and replace
+    /// file and report when the new content is in use, with one reload for all of ids. Without an ID they take every file
+    /// edited since the last reload. changed: java, data and assets, whatever was edited. java: compile edited sources and replace
     /// their classes, mixins included. mc_state says in java_reload whether the game's Java takes "any
     /// change" or only new "method bodies" and refuses the rest with restart_required. tweak_*: values a mod exposes for development.
     action: ReloadAction,
@@ -294,6 +330,27 @@ args!(Launching {
     /// Run with a test world of its own: 1 to 24 letters, digits, - or _. By default the one in use. start and select
     /// make it the one that all other tools use.
     name: String,
+    /// Start a dedicated server instead of a client. Minecraft's EULA must have been accepted for it.
+    server: bool,
+    /// Framebuffer size of a new client, such as 1280x720. 854x480 by default.
+    size: String,
+    /// What a new test world is made of: flat, the default, or normal.
+    terrain: Ground,
+    /// Seed of normal terrain, 0 by default.
+    seed: i64,
+    /// Delete the run's test world first, which also allows other terrain.
+    fresh: bool,
+});
+
+args!(Batch {
+    /// Commands of the mcdev command line, each without the word mcdev, such as "setblock 0 65 2 minecraft:chest", or
+    /// lines of a test file: expect PATH == VALUE, let NAME = PATH, fails CODE COMMAND, try COMMAND. {revision} and
+    /// other {names} stand for values of earlier results. Also for test FILE..., sheet and diff.
+    commands: Vec<String>,
+    /// Continue after a step that failed.
+    keep_going: bool,
+    /// Reset the test world first.
+    fresh: bool,
 });
 
 #[derive(Clone, Debug)]
@@ -327,12 +384,13 @@ pub fn tools() -> Vec<(&'static str, &'static str, Value)> {
         ("mc_run", "Start this project's own Minecraft client without a window, check on its startup, or stop it. Games started here also stop when this server ends. Others are left alone.", schema::<Launching>()),
         ("mc_state", "Read the running game: readiness, player, blocks, inventories, entities, registries, tags, recipes, resources, sounds, frame and tick times, recent events and logs.", schema::<State>()),
         ("mc_tree", "List the open screen: menu type, slots, widgets, labels, bounds and the revision that screen actions need. Mods can also name what they draw themselves, on a screen or the HUD, as parts. Other custom drawing is only visible in mc_screenshot.", schema::<Tree>()),
-        ("mc_act", "Give the player real input: look, move, use, attack, place, interact, dig, keys, and mouse actions on the open screen. Returns once input is dispatched; inspect the effect separately.", schema::<Act>()),
-        ("mc_world", "Run Minecraft commands and set up the private test world, save it, or stop the game.", schema::<World>()),
-        ("mc_wait", "Wait for a condition in the game, or control simulation time: pause, step, resume, tick_rate.", schema::<Wait>()),
+        ("mc_act", "Give the player real input: look, move, use, attack, place, interact, dig, keys, and mouse actions on the open screen. The reply says in changed what it did to the screen, slots, items and events, or false for nothing visible.", schema::<Act>()),
+        ("mc_world", "Run Minecraft commands and set up the private test world, reset or save it, or stop the game.", schema::<World>()),
+        ("mc_wait", "Wait for a number of ticks or a condition in the game, or control simulation time: pause, step, resume, tick_rate.", schema::<Wait>()),
         ("mc_screenshot", "Capture the next completed game frame, or a sequence of frames, and control the debug camera and overlays.", schema::<Shot>()),
         ("mc_record", "Film the game to a video file.", schema::<Record>()),
         ("mc_trace", "Find out which code takes the time in frames and ticks.", schema::<Trace>()),
+        ("mc_batch", "Run several mcdev commands and checks in one call, up to the first that fails. Much faster than one call each. Returns each step's result.", schema::<Batch>()),
         ("mc_reload", "Apply an edited resource, data file or Java source to the live game, or change a development value a mod exposes.", schema::<Reload>()),
     ]
 }
@@ -377,7 +435,7 @@ impl Reload {
     /// Several files take one reload together.
     pub fn files(action: ReloadAction, mut ids: Vec<String>, pack: Option<String>) -> Reload {
         let id = if ids.len() == 1 { ids.pop() } else { None };
-        Reload { action: Some(action), ids: id.is_none().then_some(ids), id, pack, ..Reload::default() }
+        Reload { action: Some(action), ids: (id.is_none() && !ids.is_empty()).then_some(ids), id, pack, ..Reload::default() }
     }
 }
 
@@ -406,6 +464,9 @@ impl Request {
             let action = if record.action == Some(RecordAction::Stop) { "record_stop" } else { "record" };
             map.insert("action".into(), json!(action));
             return ("mc_screenshot", args);
+        }
+        if let Request::Shot(_) = self {
+            map.remove("out");
         }
         (self.tool(), args)
     }

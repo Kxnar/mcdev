@@ -44,7 +44,7 @@ final class Grabber implements AutoCloseable {
 
 	// Render thread only.
 	private long index = -1;
-	private boolean secondPass;
+	private boolean secondPass, hidden;
 	private byte[] overBlack;
 
 	private Grabber(Stage stage, int[] crop, int backlog, long after, LongUnaryOperator wanted) {
@@ -85,13 +85,29 @@ final class Grabber implements AutoCloseable {
 		for (Grabber grabber : active()) grabber.begin();
 	}
 
+	private static boolean hiding, hiddenBefore;
+
+	/** The hand and the block outline are part of the world's picture but belong to the HUD, unless someone else wants that too. */
+	static void beginFrame() {
+		List<Grabber> active = active();
+		boolean hide = !active.isEmpty() && active.stream().allMatch(grabber -> grabber.stage == Stage.WORLD);
+		for (Grabber grabber : active) grabber.hidden = hide;
+		if (!hide || hiding) return;
+		hiding = true;
+		hiddenBefore = ClientMc.hideHud(true);
+	}
+
 	/** The frame is complete. */
 	static void completed() {
+		if (hiding) ClientMc.hideHud(hiddenBefore);
+		hiding = false;
 		for (Grabber grabber : active()) grabber.end();
 	}
 
 	private void begin() {
 		if (Frames.count() <= this.after || this.failure != null) return;
+		// Opened after this frame was prepared. One beside a full picture has to take the hand with it.
+		if (this.stage == Stage.WORLD && !this.hidden && active().stream().allMatch(grabber -> grabber.stage == Stage.WORLD)) return;
 		if (!this.secondPass) {
 			this.index = this.wanted.applyAsLong(System.nanoTime());
 			if (this.index < 0) return;
