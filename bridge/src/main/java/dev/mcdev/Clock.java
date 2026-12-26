@@ -20,7 +20,7 @@ final class Clock {
 	}
 
 	private static void requireRunningLoop(MinecraftServer server) {
-		if (Mc.paused(server)) throw new Failure("game_paused", "the pause menu is open, so no ticks run. Close it first");
+		if (Mc.paused(server)) throw new Failure("game_paused", "the pause menu is open, so no ticks run. Use close first");
 	}
 
 	static JsonObject pause(Call call) {

@@ -39,7 +39,7 @@ The client always runs [without a display](../GUIDE.md#without-a-display), so th
 
 `owner` is `this_server`, `another_server` for a game that another MCP server started, `external` for one that `mc_run` did not start, or `none`.
 
-`mc_wait` `ready` answers `startup_failed` with the same details as soon as a launch has failed. It answers `timeout` if the game is still starting, which a first start with its downloads can take minutes to do. The launch goes on, so wait again. After a crash, `mc_state` `{"target": "logs"}` still reads the game's log and crash report.
+`mc_wait` `ready` answers `startup_failed` with the same details as soon as a launch has failed. It answers `timeout` if the game is still starting, which a first start with its downloads can take minutes to do. The launch goes on, so wait again. It answers `world_failed` with the error from the log if the game started but its test world did not load. That game goes on running, so `stop` it, fix the error and start again. After a crash, `mc_state` `{"target": "logs"}` still reads the game's log and crash report.
 
 A stopped launch has the game's own reply under `game`. If the game did not react, it is ended without saving, with `forced` and `stop_error`.
 

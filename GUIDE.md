@@ -69,7 +69,17 @@ mcdev shot --out chest.png
 mcdev stop
 ```
 
-The first start creates a flat test world with grass at Y=64. Later starts reopen it. `MCDEV_RUN=name`, set for both Gradle and `mcdev`, gives a separate run with its own world. Fresh clients still show Minecraft's own tutorial hints.
+The first start creates a flat test world with grass at Y=64. Later starts reopen it. `MCDEV_RUN=name`, set for both Gradle and `mcdev`, gives a separate run with its own world.
+
+Nothing changes by itself in that world: the clock, the weather and natural mob spawning are off. A mod that depends on one of them needs it turned on, which the world then remembers:
+
+| | 1.21.11 and later | 1.20.1 and 1.21.1 |
+|---|---|---|
+| Time of day | `mcdev command "gamerule advance_time true"` | `mcdev command "gamerule doDaylightCycle true"` |
+| Weather | `mcdev command "gamerule advance_weather true"` | `mcdev command "gamerule doWeatherCycle true"` |
+| Mob spawning | `mcdev command "gamerule spawn_mobs true"` | `mcdev command "gamerule doMobSpawning true"` |
+
+`mcdev command "time set night"` works either way.
 
 Results are JSON on stdout. Errors are JSON on stderr with a nonzero exit. `mcdev --help` lists every verb.
 
@@ -89,8 +99,12 @@ If the host starts it elsewhere, set `MCDEV_PROJECT` to the project. The tools a
 - Clicks need the `revision` from `tree`. A changed screen refuses them, so read `tree` again. They can name a slot, a widget, a part your mod names, or a point: `mcdev click slot 3 --revision 7`.
 - An action's reply says that input was sent. Read the state to see what it did.
 - One change runs at a time. Others get `busy`. Reads and waits always run.
-- `wait ready` reports `screen_waiting` when the game asks something first, such as Fabric's warning about removed content. Use `tree` and `click` to answer it.
-- `reload assets ID` and `reload data ID` apply an edited texture, model, language file, recipe or tag from your source tree. New files, files the build changes and startup data answer `restart_required`.
+- `wait ready` reports `screen_waiting` when the game asks something first, such as Fabric's warning about removed content. Use `tree` and `click` to answer it. It reports `world_failed` with the error from the log when the world could not load, for example because the mod's commands threw. Fix that, `mcdev stop` and start again. The world is kept.
+- `close` closes whatever screen is open, and does nothing if none is. `key escape` would open the pause menu then.
+- While a menu that pauses the game is open, nothing in the world moves. `shot`, `capture` and `record` name the open `screen`, and add a `warning` if it paused the game.
+- `look --at 4 65 7` aims at that block, and `look --at 4.5 65.2 7.5` at exactly that point.
+- `reload assets ID` and `reload data ID` apply an edited texture, model, language file, recipe or tag from your source tree. New files, files the build changes and startup data answer `restart_required`. Several IDs share one reload: `mcdev reload assets ID ID`.
+- Files of a resource pack that your mod bundles under `resourcepacks/NAME/` reload the same way. Add `--pack NAME` if your mod or another of its packs has the same file. The pack must be in use.
 - `goto` finds its way around obstacles, up steps and down short drops, through what the client has loaded. `--via X Y Z` adds stops. `follow` walks straight.
 - `logs` reads the game's log and newest crash report from disk, so it also answers after a crash. Pass its `cursor` to `--after` for only what is new.
 - `events` include messages: chat, the action bar and titles.
@@ -122,6 +136,7 @@ mcdev shot --stage ui --out ui.png         # only those, on a transparent backgr
 mcdev record out.mp4 --seconds 5           # or: record start out.mp4 … record stop
 mcdev record out.mp4 --seconds 5 --fixed   # exactly 1/60 s of game per frame
 mcdev sheet out.mp4 sheet.png              # evenly spaced frames in one picture
+mcdev sheet a.png b.png --out both.png     # or several pictures
 mcdev diff before.png after.png --out changed.png
 mcdev snapshot kiln --update               # keep snapshots/kiln.png, then compare with it
 ```

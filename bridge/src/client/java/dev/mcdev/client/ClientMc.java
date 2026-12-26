@@ -1,5 +1,7 @@
 package dev.mcdev.client;
 
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.List;
 import java.util.OptionalLong;
 import java.util.function.Consumer;
@@ -467,8 +469,22 @@ final class ClientMc {
 		/*minecraft().tell(body);*/
 	}
 
+	/** Whether this is what the game shows when it could not read a world or its data packs. */
+	static boolean offersRepair(Screen screen) {
+		//? if >=1.20.5 {
+		if (screen instanceof net.minecraft.client.gui.screens.RecoverWorldDataScreen) return true;
+		//?}
+		return screen instanceof net.minecraft.client.gui.screens.DatapackLoadFailureScreen;
+	}
+
+	/** If a mod stops the game from creating the world, a directory without this file stays behind. The next try then fills it. */
+	private static boolean worldSaved() {
+		Path world = minecraft().getLevelSource().getBaseDir().resolve(World.NAME);
+		return Files.exists(world.resolve("level.dat")) || Files.exists(world.resolve("level.dat_old"));
+	}
+
 	static void openWorld() {
-		if (minecraft().getLevelSource().levelExists(World.NAME)) {
+		if (worldSaved()) {
 			//? if >=1.20.5 {
 			minecraft().createWorldOpenFlows().openWorld(World.NAME, () -> setScreen(new TitleScreen()));
 			//?} else

@@ -2,6 +2,7 @@
 
 use crate::link::{Cancel, Error, Images};
 use crate::lifecycle::Launches;
+use crate::logs;
 use crate::request::{Request, tools};
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -45,7 +46,7 @@ fn call(launches: &Launches, params: &Value, cancel: &Cancel) -> Result<Vec<Valu
     }
     let request = Request::from_tool(name, args).map_err(|e| Error::new("bad_request", e))?;
     let run = launches.run()?;
-    let (result, images) = if request.is_wait_ready() { (launches.wait_ready(&run, &request, cancel)?, Images::None) } else { crate::dispatch(&run, &request, cancel)? };
+    let (result, images) = if request.is_wait_ready() { (launches.wait_ready(&run, &request, cancel).map_err(|e| logs::explain(&run, e))?, Images::None) } else { crate::dispatch(&run, &request, cancel)? };
     let mut content = vec![json!({"type": "text", "text": result.to_string()})];
     if let Images::One(png) = images {
         content.insert(0, json!({"type": "image", "data": base64(&png), "mimeType": "image/png"}));

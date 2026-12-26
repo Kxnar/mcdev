@@ -39,9 +39,11 @@ final class Actions {
 	private static final int FIRE_TICKS = 20;
 	/** How much of a frame looking for a way may take. */
 	private static final long SEARCH_NANOS = 15_000_000;
+	/** Escape may first go to a text field or a list of suggestions. */
+	private static final int CLOSE_TRIES = 3, CLOSE_LIMIT = 20;
 	private static final double ARRIVED = 0.35, FOLLOW_DISTANCE = 2;
 
-	private enum Action { LOOK, MOVE, USE, ATTACK, PLACE, INTERACT, KEY, CLICK, TYPE, HOVER, DRAG, SCROLL, DIG, GOTO, FOLLOW }
+	private enum Action { LOOK, MOVE, USE, ATTACK, PLACE, INTERACT, KEY, CLOSE, CLICK, TYPE, HOVER, DRAG, SCROLL, DIG, GOTO, FOLLOW }
 
 	private enum Way { FORWARD, BACK, LEFT, RIGHT, JUMP, SNEAK }
 
@@ -54,13 +56,14 @@ final class Actions {
 		Args args = call.args;
 		Action action = args.choice("action", Action.class, null);
 		switch (action) {
-			case LOOK -> args.only("yaw", "pitch", "pos", "face", "uuid");
+			case LOOK -> args.only("yaw", "pitch", "pos", "at", "face", "uuid");
 			case MOVE -> args.only("direction", "ticks", "sprint");
 			case USE -> args.only("ticks", "modifiers");
 			case ATTACK -> args.only("ticks", "modifiers", "uuid", "pos", "face");
 			case PLACE -> args.only("pos", "face", "modifiers");
 			case INTERACT -> args.only("pos", "face", "uuid", "modifiers");
 			case KEY -> args.only("key", "ticks", "modifiers", "revision");
+			case CLOSE -> args.only();
 			case CLICK -> args.only("slot", "widget", "part", "xy", "revision", "button", "modifiers", "double");
 			case TYPE -> args.only("text", "revision");
 			case HOVER -> args.only("slot", "widget", "part", "xy", "revision");
@@ -80,6 +83,7 @@ final class Actions {
 				case PLACE -> place(call, held);
 				case INTERACT -> interact(call, held);
 				case KEY -> key(call, held);
+				case CLOSE -> close(call, held);
 				case CLICK -> click(call, held);
 				case TYPE -> type(call);
 				case HOVER -> hover(call);
@@ -116,7 +120,7 @@ final class Actions {
 		if (ClientMc.screen() != null) {
 			JsonObject detail = new JsonObject();
 			detail.add("screen", Screens.describe(ClientMc.screen()));
-			throw new Failure("screen_open", "close the open screen first, for example with key escape", detail);
+			throw new Failure("screen_open", "a screen is open, use close first", detail);
 		}
 		if (ClientMc.overlay() != null) throw new Failure("not_ready", "resources are loading");
 		return minecraft;
@@ -169,9 +173,10 @@ final class Actions {
 
 	private static JsonObject look(Call call) {
 		Args args = call.args;
-		int ways = (args.has("pos") ? 1 : 0) + (args.has("uuid") ? 1 : 0) + (args.has("yaw") || args.has("pitch") ? 1 : 0);
-		if (ways != 1) throw Failure.badRequest("look needs pos, uuid, or yaw and pitch");
+		int ways = (args.has("pos") ? 1 : 0) + (args.has("at") ? 1 : 0) + (args.has("uuid") ? 1 : 0) + (args.has("yaw") || args.has("pitch") ? 1 : 0);
+		if (ways != 1) throw Failure.badRequest("look needs one of pos, at, uuid, or yaw and pitch");
 		BlockPos pos = args.has("pos") ? args.pos("pos") : null;
+		double[] at = args.has("at") ? args.position("at") : null;
 		UUID uuid = args.has("uuid") ? Reads.parseUuid(args.string("uuid")) : null;
 		settle(call, pos);
 		ClientBridge.TICK.run(call, () -> {
@@ -185,6 +190,8 @@ final class Actions {
 					if (args.has("face")) throw e;
 					Aim.at(player, Vec3.atCenterOf(pos));
 				}
+			} else if (at != null) {
+				Aim.at(player, new Vec3(at[0], at[1], at[2]));
 			} else if (uuid != null) {
 				Entity entity = Aim.find(minecraft, uuid);
 				Aim.at(player, entity.getBoundingBox().getCenter());
@@ -518,6 +525,37 @@ final class Actions {
 		ClientBridge.TICK.next(call, ticks);
 		held.close();
 		return screenResult(call, out -> out.addProperty("key", key.getName()));
+	}
+
+	/** Escape until no screen is open. With none open it does nothing, where Escape would open the pause menu. */
+	private static JsonObject close(Call call, Held held) {
+		JsonArray closed = new JsonArray();
+		int tries = 0;
+		while (true) {
+			Screen open = ClientBridge.TICK.run(call, () -> {
+				ClientBridge.inWorld();
+				Screen screen = ClientMc.screen();
+				if (screen != null) held.press(Input.named("escape"));
+				return screen;
+			});
+			if (open == null) break;
+			ClientBridge.TICK.next(call, 1);
+			held.close();
+			boolean stayed = ClientBridge.TICK.run(call, () -> ClientMc.screen() == open);
+			if (!stayed) {
+				closed.add(Screens.describe(open));
+				tries = 0;
+			} else if (++tries == CLOSE_TRIES) {
+				JsonObject detail = new JsonObject();
+				detail.add("screen", Screens.describe(open));
+				throw new Failure("screen_open", "Escape does not close this screen. Read tree and click one of its buttons", detail);
+			}
+			if (closed.size() == CLOSE_LIMIT) throw new Failure("screen_open", "another screen opened each time one was closed");
+		}
+		return screenResult(call, out -> {
+			out.addProperty("dispatched", !closed.isEmpty());
+			out.add("closed", closed);
+		});
 	}
 
 	private static JsonObject type(Call call) {

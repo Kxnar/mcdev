@@ -11,6 +11,8 @@ use std::thread::sleep;
 use std::time::{Duration, SystemTime};
 
 const POLL: Duration = Duration::from_millis(250);
+/// How many files the game takes in one reload.
+const MOST: usize = 500;
 
 fn scan(dir: &Path, found: &mut HashMap<PathBuf, SystemTime>) {
     for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
@@ -27,15 +29,63 @@ fn scan(dir: &Path, found: &mut HashMap<PathBuf, SystemTime>) {
     }
 }
 
-/// `assets/example/lang/en_us.json` is the client file example:lang/en_us.json.
-fn resource(relative: &Path) -> Option<(ReloadAction, String)> {
-    let mut parts = relative.to_str()?.splitn(3, '/');
+/// `assets/example/lang/en_us.json` is the client file example:lang/en_us.json. A mod can also bundle whole packs
+/// under `resourcepacks/`, whose names may have slashes.
+fn resource(relative: &Path) -> Option<(ReloadAction, Option<String>, String)> {
+    let mut path = relative.to_str()?;
+    let mut pack = None;
+    if let Some(rest) = path.strip_prefix("resourcepacks/") {
+        let end = ["/assets/", "/data/"].iter().filter_map(|kind| rest.find(kind)).min()?;
+        pack = Some(rest[..end].to_string());
+        path = &rest[end + 1..];
+    }
+    let mut parts = path.splitn(3, '/');
     let action = match parts.next()? {
         "assets" => ReloadAction::Assets,
         "data" => ReloadAction::Data,
         _ => return None,
     };
-    Some((action, format!("{}:{}", parts.next()?, parts.next()?)))
+    Some((action, pack, format!("{}:{}", parts.next()?, parts.next()?)))
+}
+
+/// One reload for all files of the same kind and pack, however many changed.
+fn batches(files: impl Iterator<Item = (ReloadAction, Option<String>, String)>) -> Vec<Reload> {
+    let mut groups: Vec<(ReloadAction, Option<String>, Vec<String>)> = vec![];
+    for (action, pack, id) in files {
+        match groups.iter_mut().find(|g| g.0 == action && g.1 == pack) {
+            Some(group) => group.2.push(id),
+            None => groups.push((action, pack, vec![id])),
+        }
+    }
+    groups
+        .into_iter()
+        .flat_map(|(action, pack, mut ids)| {
+            ids.sort();
+            ids.chunks(MOST).map(|ids| Reload::files(action, ids.to_vec(), pack.clone())).collect::<Vec<_>>()
+        })
+        .collect()
+}
+
+fn apply(run: &Run, request: Reload) -> Result<Vec<Value>, Error> {
+    let mut line = json!({"reload": request.action});
+    for (key, value) in [("id", json!(request.id)), ("ids", json!(request.ids)), ("pack", json!(request.pack))] {
+        if !value.is_null() {
+            line[key] = value;
+        }
+    }
+    match link::send(run, &Request::Reload(request.clone()), &Cancel::default()) {
+        Ok((result, _)) => line["result"] = result,
+        Err(error) if error.code == "not_running" || error.code == "connection_lost" => return Err(error),
+        Err(error) => {
+            // One file that cannot be reloaded must not hold up the others.
+            if let (Some(action), Some(ids)) = (request.action, request.ids) {
+                let alone = ids.into_iter().map(|id| apply(run, Reload::files(action, vec![id], request.pack.clone())));
+                return Ok(alone.collect::<Result<Vec<_>, _>>()?.concat());
+            }
+            line["error"] = json!(error);
+        }
+    }
+    Ok(vec![line])
 }
 
 pub fn watch(run: &Run, report: impl Fn(&Value) -> std::io::Result<()>) -> Result<(), Error> {
@@ -72,23 +122,15 @@ pub fn watch(run: &Run, report: impl Fn(&Value) -> std::io::Result<()>) -> Resul
             now = next;
         }
         let changed: Vec<&PathBuf> = now.iter().filter(|(path, time)| known.get(*path) != Some(*time)).map(|(path, _)| path).collect();
-        let mut requests: Vec<Reload> = changed
-            .iter()
-            .filter_map(|path| resources.iter().find_map(|root| path.strip_prefix(root).ok()).and_then(resource))
-            .map(|(action, id)| Reload { action: Some(action), id: Some(id), ..Reload::default() })
-            .collect();
+        let mut requests = batches(changed.iter().filter_map(|path| resources.iter().find_map(|root| path.strip_prefix(root).ok()).and_then(resource)));
         if changed.iter().any(|path| path.extension().is_some_and(|e| e == "java") && java.iter().any(|root| path.starts_with(root))) {
             requests.push(Reload { action: Some(ReloadAction::Java), ..Reload::default() });
         }
         for request in requests {
-            let what = json!({"reload": request.action, "id": request.id});
-            let line = match link::send(run, &Request::Reload(request), &Cancel::default()) {
-                Ok((result, _)) => json!({"reload": what["reload"], "id": what["id"], "result": result}),
-                Err(error) if error.code == "not_running" || error.code == "connection_lost" => return Err(error),
-                Err(error) => json!({"reload": what["reload"], "id": what["id"], "error": error}),
-            };
-            if report(&line).is_err() {
-                return Ok(());
+            for line in apply(run, request)? {
+                if report(&line).is_err() {
+                    return Ok(());
+                }
             }
         }
         known = now;
@@ -101,8 +143,27 @@ mod tests {
 
     #[test]
     fn paths_become_ids() {
-        assert_eq!(resource(Path::new("assets/example/lang/en_us.json")), Some((ReloadAction::Assets, "example:lang/en_us.json".into())));
-        assert_eq!(resource(Path::new("data/example/recipe/a/b.json")), Some((ReloadAction::Data, "example:recipe/a/b.json".into())));
+        assert_eq!(resource(Path::new("assets/example/lang/en_us.json")), Some((ReloadAction::Assets, None, "example:lang/en_us.json".into())));
+        assert_eq!(resource(Path::new("data/example/recipe/a/b.json")), Some((ReloadAction::Data, None, "example:recipe/a/b.json".into())));
+        assert_eq!(resource(Path::new("resourcepacks/lamp/assets/minecraft/textures/a.png")), Some((ReloadAction::Assets, Some("lamp".into()), "minecraft:textures/a.png".into())));
+        assert_eq!(resource(Path::new("resourcepacks/a/b/data/c/recipe/d.json")), Some((ReloadAction::Data, Some("a/b".into()), "c:recipe/d.json".into())));
+        assert_eq!(resource(Path::new("resourcepacks/lamp/pack.mcmeta")), None);
         assert_eq!(resource(Path::new("fabric.mod.json")), None);
+    }
+
+    #[test]
+    fn files_saved_together_reload_together() {
+        let file = |action, pack: Option<&str>, id: &str| (action, pack.map(String::from), id.to_string());
+        let found = batches([
+            file(ReloadAction::Assets, None, "a:2"),
+            file(ReloadAction::Data, None, "a:3"),
+            file(ReloadAction::Assets, Some("lamp"), "a:1"),
+            file(ReloadAction::Assets, None, "a:1"),
+        ].into_iter());
+        assert_eq!(json!(found), json!([
+            {"action": "assets", "ids": ["a:1", "a:2"]},
+            {"action": "data", "id": "a:3"},
+            {"action": "assets", "id": "a:1", "pack": "lamp"},
+        ]));
     }
 }

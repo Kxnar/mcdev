@@ -3,7 +3,7 @@
 
 Needs MCDEV_HOME, a toolkit built with build.sh, and the Java that tests/fixture needs as JAVA_HOME. Games are
 headless and their worlds go to a new directory under ~/.cache, or into MCDEV_DIR if set. KEEP=1 leaves it there.
-Each check starts one or two games, one after the other. Names select checks.
+Each check starts up to four games, one after the other. Names select checks.
 """
 import os, shutil, struct, subprocess, sys, tempfile, time, zlib
 
@@ -129,7 +129,51 @@ def a_game_from_a_shell_survives():
     assert shell.wait(60) == 0
 
 
-CHECKS = [start_look_and_stop, killing_the_server_saves_the_world, a_game_from_a_shell_survives]
+def why_not_ready(server):
+    """What waiting answers when the world cannot open. It must not take its whole deadline."""
+    begun = time.monotonic()
+    error = server.refused("world_failed", "mc_wait", **{"for": "ready", "timeout_ms": 240_000})
+    print(f"      refused after {time.monotonic() - begun:.0f} s: {error.detail['screen']['class']}", flush=True)
+    assert "fixture breaks on purpose" in str(error), error
+    assert "fixture breaks on purpose" in str(error.detail["log"]), error.detail
+    return error
+
+
+def a_broken_mod_is_named_and_leaves_no_trap():
+    world = lambda: os.path.join(next(os.path.join(BASE, "runs", d) for d in os.listdir(os.path.join(BASE, "runs")) if d.startswith("broken-")), "client/saves/mcdev")
+
+    def broken():
+        server = Server(FIXTURE, **ENV, FIXTURE_BREAK="1")
+        server.call("mc_run", action="start", name="broken")
+        why_not_ready(server)
+        # The CLI says the same.
+        said = subprocess.run([os.path.join(HOME, "bin/mcdev"), "wait", "ready", "--timeout", "30s"], cwd=FIXTURE, env={**os.environ, **ENV, "MCDEV_RUN": "broken"}, capture_output=True, text=True)
+        assert said.returncode == 1 and "world_failed" in said.stderr and "fixture breaks on purpose" in said.stderr, said
+        server.call("mc_run", action="stop")
+        server.disconnect()
+        gone()
+
+    def works(body):
+        server = Server(FIXTURE, **ENV)
+        server.call("mc_run", action="start", name="broken")
+        ready(server)
+        body(server)
+        server.call("mc_run", action="stop")
+        server.disconnect()
+        gone()
+
+    broken()
+    # The game leaves a world without its main file, which it cannot open again.
+    assert os.path.isdir(world()) and not os.path.exists(os.path.join(world(), "level.dat")), os.listdir(world())
+    works(lambda server: server.call("mc_world", action="setblock", pos=PLACE, block="minecraft:diamond_block"))
+    options = open(os.path.join(world(), "../../options.txt")).read()
+    assert "tutorialStep:none" in options, options
+    # A world that was fine before is still there afterwards.
+    broken()
+    works(lambda server: block(server)["id"] == "minecraft:diamond_block" or sys.exit("the world was lost"))
+
+
+CHECKS = [start_look_and_stop, killing_the_server_saves_the_world, a_game_from_a_shell_survives, a_broken_mod_is_named_and_leaves_no_trap]
 try:
     for body in CHECKS:
         if len(sys.argv) < 2 or any(n in body.__name__ for n in sys.argv[1:]):

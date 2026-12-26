@@ -35,7 +35,7 @@ names!(StateTarget {
 names!(Side { Server, Client });
 names!(TreeView { Screen, Tooltip });
 names!(ActAction {
-    Look, Move, Use, Attack, Place, Interact, Key, Click, Type, Hover, Drag, Scroll, Dig, Goto, Follow,
+    Look, Move, Use, Attack, Place, Interact, Key, Close, Click, Type, Hover, Drag, Scroll, Dig, Goto, Follow,
 });
 names!(WorldAction { Command, Teleport, Setblock, Give, Seed, Save, Stop });
 names!(WaitFor { Ready, Screen, Block, Event, Sound, Pause, Step, Resume, TickRate, Frames });
@@ -104,16 +104,19 @@ args!(Tree {
 });
 
 args!(Act {
-    /// look: yaw/pitch or pos. move: direction and ticks. use, attack: hold for ticks, 1 by default.
+    /// look: yaw/pitch, pos, at or uuid. move: direction and ticks. use, attack: hold for ticks, 1 by default.
     /// place: put the held block at pos, against a visible neighbour. interact: aim at pos and use
     /// it with the held item. dig: hold attack on pos until it breaks.
-    /// key: a key such as escape, e or f3, or a mapping such as key.jump. click, hover, drag,
+    /// key: a key such as escape, e or f3, or a mapping such as key.jump. close: close whatever screen
+    /// is open, if any, where escape would open the pause menu if there is none. click, hover, drag,
     /// scroll: slot, widget, part or xy on the open screen, with its revision. type: text.
     /// goto: walk to pos around obstacles, with steps, jumps and short drops. follow: walk straight
     /// after an entity.
     action: ActAction,
     /// Block position.
     pos: Pos,
+    /// Exact point to look at.
+    at: [f64; 3],
     /// Positions goto passes on the way, in order.
     via: Vec<Pos>,
     /// Face to aim at. By default the first visible reachable face.
@@ -268,12 +271,17 @@ args!(Trace {
 
 args!(Reload {
     /// assets: a client resource file. data: a server data file. Both read the project's source
-    /// file and report when the new content is in use. java: compile edited sources and replace
+    /// file and report when the new content is in use, with one reload for all of ids. java: compile edited sources and replace
     /// their classes, mixins included. mc_state says in java_reload whether the game's Java takes "any
     /// change" or only new "method bodies" and refuses the rest with restart_required. tweak_*: values a mod exposes for development.
     action: ReloadAction,
     /// File ID such as example:textures/block/lamp.png, or a tweak ID.
     id: String,
+    /// Several file IDs, instead of id.
+    ids: Vec<String>,
+    /// For a file in a resource or data pack that the mod bundles: the pack's directory name in resourcepacks. Only
+    /// needed if the mod's own resources or another such pack have the same file.
+    pack: String,
     /// New tweak value.
     value: Value,
 });
@@ -362,6 +370,14 @@ fn simplify(value: &mut Value) {
         }
         Value::Array(items) => items.iter_mut().for_each(simplify),
         _ => {}
+    }
+}
+
+impl Reload {
+    /// Several files take one reload together.
+    pub fn files(action: ReloadAction, mut ids: Vec<String>, pack: Option<String>) -> Reload {
+        let id = if ids.len() == 1 { ids.pop() } else { None };
+        Reload { action: Some(action), ids: id.is_none().then_some(ids), id, pack, ..Reload::default() }
     }
 }
 

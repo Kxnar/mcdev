@@ -228,8 +228,74 @@ pub fn record(run: &Run, record: &Record) -> Result<Value, Error> {
     }
 }
 
+/// `sheet INPUT OUT` for a video or directory, `sheet PICTURE... --out OUT` for pictures. The last of several
+/// pictures is never taken for the output, because that would overwrite it.
+pub fn sheet(files: &[PathBuf], out: Option<&Path>, tiles: Option<(u32, u32)>, width: u32) -> Result<Value, Error> {
+    let still = |path: &PathBuf| !path.is_dir() && path.extension().is_some_and(|e| ["png", "jpg", "jpeg"].iter().any(|x| e.eq_ignore_ascii_case(x)));
+    match (files, out) {
+        ([input], Some(out)) if !still(input) => frames(input, out, tiles, width),
+        ([input, out], None) if !still(input) => frames(input, out, tiles, width),
+        (_, None) => Err(Error::new("bad_request", "name the picture to write: mcdev sheet a.png b.png --out sheet.png")),
+        (pictures, Some(out)) => {
+            if let Some(other) = pictures.iter().find(|p| !still(p)) {
+                return Err(Error::new("bad_request", format!("{} is not a PNG or JPEG. Give either pictures, or one video or directory", other.display())));
+            }
+            stills(pictures, out, tiles, width)
+        }
+    }
+}
+
+fn write_picture(command: &mut Command, out: &Path) -> Result<(), Error> {
+    let done = command.args(["-frames:v", "1", "-update", "1"]).arg(out).output().map_err(no_ffmpeg)?;
+    if done.status.success() { Ok(()) } else { Err(Error::new("encode_failed", format!("ffmpeg failed: {}", String::from_utf8_lossy(&done.stderr).trim()))) }
+}
+
+fn ffmpeg() -> Command {
+    let mut command = Command::new("ffmpeg");
+    command.args(["-nostdin", "-loglevel", "error", "-y"]);
+    command
+}
+
+/// Near a square, wider than high.
+fn fitting(count: u32) -> (u32, u32) {
+    let columns = (1..).find(|n| n * n >= count).unwrap_or(1);
+    (columns, count.div_ceil(columns))
+}
+
+/// Pictures in the order given, each fitted into a tile of the first one's shape.
+fn stills(pictures: &[PathBuf], out: &Path, tiles: Option<(u32, u32)>, width: u32) -> Result<Value, Error> {
+    let bad = |text: String| Error::new("bad_request", text);
+    let count = pictures.len() as u32;
+    let (columns, rows) = tiles.unwrap_or_else(|| fitting(count));
+    if columns * rows < count {
+        return Err(bad(format!("{count} pictures do not fit into {columns}x{rows} tiles")));
+    }
+    if let Some(missing) = pictures.iter().find(|p| !p.is_file()) {
+        return Err(bad(format!("{} does not exist", missing.display())));
+    }
+    if let (Ok(target), Some(same)) = (out.canonicalize(), pictures.iter().find(|p| p.canonicalize().ok() == out.canonicalize().ok())) {
+        return Err(bad(format!("{} is also one of the pictures, given as {}", target.display(), same.display())));
+    }
+    let probe = Command::new("ffprobe").args(["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height", "-of", "csv=p=0"]).arg(&pictures[0]).output().map_err(no_ffmpeg)?;
+    let text = String::from_utf8_lossy(&probe.stdout).into_owned();
+    let size: Vec<u64> = text.trim().split(',').filter_map(|n| n.parse().ok()).collect();
+    let &[wide, high] = &size[..] else { return Err(bad(format!("{} cannot be read as a picture", pictures[0].display()))) };
+    let height = (u64::from(width) * high / wide.max(1)).max(1);
+    let mut command = ffmpeg();
+    let mut filter = String::new();
+    for (n, picture) in pictures.iter().enumerate() {
+        command.arg("-i").arg(picture);
+        filter += &format!("[{n}:v]scale={width}:{height}:force_original_aspect_ratio=decrease,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,setsar=1,format=rgb24[p{n}];");
+    }
+    filter += &(0..count).map(|n| format!("[p{n}]")).collect::<String>();
+    filter += &format!("concat=n={count}:v=1,tile={columns}x{rows}:padding=4");
+    write_picture(command.args(["-filter_complex", &filter]), out)?;
+    Ok(json!({"file": out, "pictures": count, "tiles": [columns, rows]}))
+}
+
 /// Evenly spaced frames of a video or a capture directory in one picture.
-pub fn sheet(input: &Path, out: &Path, columns: u32, rows: u32, width: u32) -> Result<Value, Error> {
+fn frames(input: &Path, out: &Path, tiles: Option<(u32, u32)>, width: u32) -> Result<Value, Error> {
+    let (columns, rows) = tiles.unwrap_or((4, 3));
     let tiles = columns * rows;
     let mut source: Vec<std::ffi::OsString> = vec![];
     let frames: u64 = if input.is_dir() {
@@ -248,9 +314,25 @@ pub fn sheet(input: &Path, out: &Path, columns: u32, rows: u32, width: u32) -> R
     let picked: Vec<u64> = (0..shown).map(|i| if shown == 1 { 0 } else { i * (frames - 1) / (shown - 1) }).collect();
     let choice = picked.iter().map(|n| format!("eq(n,{n})")).collect::<Vec<_>>().join("+");
     let filter = format!("select='{choice}',scale={width}:-1,tile={columns}x{rows}:padding=4");
-    let done = Command::new("ffmpeg").args(["-nostdin", "-loglevel", "error", "-y"]).args(source).args(["-vf", &filter, "-fps_mode", "vfr", "-frames:v", "1", "-update", "1"]).arg(out).output().map_err(no_ffmpeg)?;
-    if !done.status.success() {
-        return Err(Error::new("encode_failed", format!("ffmpeg failed: {}", String::from_utf8_lossy(&done.stderr).trim())));
-    }
+    write_picture(ffmpeg().args(source).args(["-vf", &filter, "-fps_mode", "vfr"]), out)?;
     Ok(json!({"file": out, "frames": picked, "of": frames}))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pictures_need_a_named_output() {
+        let files = |names: &[&str]| names.iter().map(PathBuf::from).collect::<Vec<_>>();
+        for names in [&["a.png"][..], &["a.png", "b.png"], &["a.png", "b.png", "c.png"], &["a.mp4"]] {
+            assert_eq!(sheet(&files(names), None, None, 480).unwrap_err().code, "bad_request", "{names:?}");
+        }
+        assert_eq!(sheet(&files(&["a.png", "b.mp4"]), Some(Path::new("out.png")), None, 480).unwrap_err().code, "bad_request");
+    }
+
+    #[test]
+    fn tiles_fit_the_pictures() {
+        assert_eq!([1, 2, 3, 4, 5, 7, 10].map(fitting), [(1, 1), (2, 1), (2, 2), (2, 2), (3, 2), (3, 3), (4, 3)]);
+    }
 }

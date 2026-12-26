@@ -11,10 +11,18 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeSet;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Function;
+import java.util.function.Predicate;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
+import com.google.gson.JsonArray;
+import com.google.gson.JsonObject;
 import net.fabricmc.loader.api.FabricLoader;
 import net.fabricmc.loader.api.ModContainer;
 import net.minecraft.resources.Identifier;
@@ -34,8 +42,19 @@ public final class Substitutions {
 	private record Key(PackType type, String pack, Identifier id) {
 	}
 
-	/** One of the project's resource source directories and the build output it is copied to. */
-	private record Root(Path source, Path output, String mod) {
+	/** Where Fabric looks for the packs a mod registers besides its own. */
+	private static final Pattern BUNDLED = Pattern.compile("resourcepacks/(.+?)/(?:assets|data)/.+");
+	private static final int FILES = 500;
+
+	/** One of the project's resource source directories, the build output it is copied to and the packs bundled in it. */
+	private record Root(Path source, Path output, String mod, Set<String> bundled) {
+	}
+
+	/** Where a resource is in the project. The bundled pack is null for the mod's own resources. */
+	private record Place(Root root, String bundled, String relative) {
+		private boolean exists() {
+			return Files.exists(this.root.source.resolve(this.relative), LinkOption.NOFOLLOW_LINKS);
+		}
 	}
 
 	/** An edited file that may be applied. */
@@ -43,6 +62,10 @@ public final class Substitutions {
 		private Key key() {
 			return new Key(this.type, this.pack, this.id);
 		}
+	}
+
+	/** An edit in place, and the bytes it replaced. */
+	public record Applied(Edit edit, byte[] previous) {
 	}
 
 	private static final Map<Key, byte[]> ACTIVE = new ConcurrentHashMap<>();
@@ -65,10 +88,13 @@ public final class Substitutions {
 					String[] pair = line.split("\t");
 					if (pair.length != 2 || !Files.isDirectory(Path.of(pair[0])) || !Files.isDirectory(Path.of(pair[1]))) continue;
 					Path source = Path.of(pair[0]).toRealPath(), output = Path.of(pair[1]).toRealPath();
-					found.add(new Root(source, output, modOf(output)));
+					Set<String> bundled = new TreeSet<>();
+					found.add(new Root(source, output, modOf(output), bundled));
 					try (Stream<Path> files = Files.walk(source)) {
 						for (Path file : (Iterable<Path>) files.filter(f -> Files.isRegularFile(f, LinkOption.NOFOLLOW_LINKS))::iterator) {
 							String relative = source.relativize(file).toString();
+							Matcher pack = BUNDLED.matcher(relative);
+							if (pack.matches()) bundled.add(pack.group(1));
 							Path built = output.resolve(relative);
 							if (Files.isRegularFile(built) && Files.mismatch(file, built) == -1) PLAIN.add(relative);
 						}
@@ -105,58 +131,117 @@ public final class Substitutions {
 		return new Failure("restart_required", reason);
 	}
 
-	private record Source(Path file, String mod, byte[] bytes) {
+	private record Source(Path file, String mod, String bundled, byte[] bytes) {
+	}
+
+	/** Without a name, the mod's own file comes before one in a bundled pack. */
+	private static List<Place> find(String relative, String wanted) {
+		List<Place> own = new ArrayList<>(), bundled = new ArrayList<>();
+		boolean known = wanted == null;
+		for (Root root : roots.join()) {
+			if (wanted == null) own.add(new Place(root, null, relative));
+			for (String name : root.bundled) {
+				if (wanted != null && !wanted.equals(name)) continue;
+				known = true;
+				bundled.add(new Place(root, name, "resourcepacks/" + name + "/" + relative));
+			}
+		}
+		if (!known) throw new Failure("not_found", "the game started without a resourcepacks/" + wanted + " in the project's resource directories");
+		own.removeIf(place -> !place.exists());
+		bundled.removeIf(place -> !place.exists());
+		if (!own.isEmpty()) return own;
+		Set<String> names = bundled.stream().map(Place::bundled).collect(Collectors.toCollection(TreeSet::new));
+		if (names.size() > 1) throw Failure.badRequest("several bundled packs have " + relative + ", name one with pack: " + String.join(", ", names));
+		return bundled;
 	}
 
 	/** Reads the project's current copy of a resource and refuses anything it cannot place exactly. */
-	private static Source readSource(PackType type, Identifier id) {
+	private static Source readSource(PackType type, Identifier id, String wanted) {
 		if (failed != null) throw restart("an earlier reload failed (" + failed + "), so restart before more edits");
 		for (String part : id.getPath().split("/", -1)) {
 			if (part.isEmpty() || part.equals(".") || part.equals("..")) throw Failure.badRequest("not a resource file: " + id);
 		}
-		String relative = type.getDirectory() + "/" + id.getNamespace() + "/" + id.getPath();
-		List<Root> holders = new ArrayList<>();
-		for (Root root : roots.join()) {
-			if (Files.exists(root.source.resolve(relative), LinkOption.NOFOLLOW_LINKS)) holders.add(root);
+		String path = type.getDirectory() + "/" + id.getNamespace() + "/" + id.getPath();
+		List<Place> places = find(path, wanted);
+		if (places.isEmpty()) {
+			String deleted = wanted == null ? path : "resourcepacks/" + wanted + "/" + path;
+			if (PLAIN.contains(deleted)) throw restart(deleted + " was deleted");
+			throw new Failure("not_found", "no " + deleted + " in the project's resource directories");
 		}
-		if (holders.isEmpty()) {
-			if (PLAIN.contains(relative)) throw restart(relative + " was deleted");
-			throw new Failure("not_found", "no " + relative + " in the project's resource directories");
-		}
-		if (holders.size() > 1) throw restart(relative + " exists in several source directories");
-		Root root = holders.get(0);
+		String relative = places.get(0).relative;
+		if (places.size() > 1) throw restart(relative + " exists in several source directories");
+		Root root = places.get(0).root;
 		Path file = root.source.resolve(relative);
 		try {
 			if (!file.toRealPath().equals(file) || !Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) throw restart(relative + " is reached through a link");
 			if (!PLAIN.contains(relative)) throw restart(relative + " is new or is changed by the build");
 			if (root.mod == null) throw restart("no loaded mod uses " + root.output);
 			if (Files.size(file) > SIZE_LIMIT) throw Failure.badRequest(relative + " is too large");
-			return new Source(file, root.mod, Files.readAllBytes(file));
+			return new Source(file, root.mod, places.get(0).bundled, Files.readAllBytes(file));
 		} catch (IOException e) {
 			throw new Failure("not_found", "could not read " + file + ": " + e.getMessage());
 		}
 	}
 
-	/** Checks that the project's pack supplies this file now and that nothing overrides it. */
-	public static Edit prepare(PackType type, Identifier id, ResourceManager manager, boolean merged) {
-		Source source = readSource(type, id);
-		List<Resource> stack = manager.getResourceStack(id);
-		if (stack.stream().noneMatch(resource -> resource.sourcePackId().equals(source.mod))) throw restart("the " + source.mod + " pack does not supply " + id);
-		if (!merged && !stack.get(stack.size() - 1).sourcePackId().equals(source.mod)) throw restart(stack.get(stack.size() - 1).sourcePackId() + " overrides " + id);
-		return new Edit(type, source.mod, id, source.file, source.bytes);
+	/** The ID of the pack this file is in, if the game uses that pack. A mod may register a bundled one under any namespace. */
+	private static String packOf(Source source, Identifier id, List<Resource> stack) {
+		List<String> suppliers = stack.stream().map(Resource::sourcePackId).toList();
+		if (source.bundled == null) {
+			if (suppliers.contains(source.mod)) return source.mod;
+			throw restart("the " + source.mod + " pack does not supply " + id);
+		}
+		String usual = source.mod + ":" + source.bundled;
+		if (suppliers.contains(usual)) return usual;
+		return suppliers.stream().filter(pack -> pack.endsWith(":" + source.bundled)).findFirst()
+				.orElseThrow(() -> new Failure("not_loaded", "the game does not use " + id + " from resourcepacks/" + source.bundled + ". Is that pack registered and turned on?"));
 	}
 
-	/** Puts the edit in place. Returns the bytes it replaced, for {@link #undo}. */
-	public static byte[] put(Edit edit) {
-		return ACTIVE.put(edit.key(), edit.bytes);
+	/** Checks that the project's packs supply these files now and that nothing overrides them. Changes nothing. */
+	public static List<Edit> prepare(PackType type, Args args, ResourceManager manager, Predicate<Identifier> merged) {
+		String wanted = args.string("pack", null);
+		List<Edit> out = new ArrayList<>();
+		for (Identifier id : args.idOrIds(FILES)) {
+			Source source = readSource(type, id, wanted);
+			List<Resource> stack = manager.getResourceStack(id);
+			String pack = packOf(source, id, stack);
+			String winner = stack.get(stack.size() - 1).sourcePackId();
+			if (!merged.test(id) && !winner.equals(pack)) throw restart(winner + " overrides " + id + " from " + pack);
+			out.add(new Edit(type, pack, id, source.file, source.bytes));
+		}
+		return out;
 	}
 
-	/** Backs out an edit that failed to apply. The game may be in a mixed state, so further edits need a restart. */
-	public static Failure undo(Edit edit, byte[] previous, String reason) {
-		if (previous == null) ACTIVE.remove(edit.key());
-		else ACTIVE.put(edit.key(), previous);
+	/** Puts the edits in place. */
+	public static List<Applied> put(List<Edit> edits) {
+		return edits.stream().map(edit -> new Applied(edit, ACTIVE.put(edit.key(), edit.bytes))).toList();
+	}
+
+	/** Backs out edits that failed to apply. The game may be in a mixed state, so further edits need a restart. */
+	public static Failure undo(List<Applied> applied, String reason) {
+		for (Applied one : applied) {
+			if (one.previous == null) ACTIVE.remove(one.edit.key());
+			else ACTIVE.put(one.edit.key(), one.previous);
+		}
 		failed = reason;
 		return restart(reason);
+	}
+
+	/** One file is described by the reply itself, several by a list in it. */
+	public static JsonObject result(List<Applied> applied, Function<Edit, JsonObject> describe) {
+		List<JsonObject> files = applied.stream().map(one -> {
+			JsonObject file = new JsonObject();
+			file.addProperty("id", one.edit.id.toString());
+			file.addProperty("pack", one.edit.pack);
+			file.addProperty("source", one.edit.file.toString());
+			describe.apply(one.edit).entrySet().forEach(entry -> file.add(entry.getKey(), entry.getValue()));
+			return file;
+		}).toList();
+		if (files.size() == 1) return files.get(0);
+		JsonObject out = new JsonObject();
+		JsonArray list = new JsonArray();
+		files.forEach(list::add);
+		out.add("files", list);
+		return out;
 	}
 
 	/** The reload finished: does the game now read exactly the requested bytes? */

@@ -133,6 +133,26 @@ public final class Frames {
 		return out;
 	}
 
+	/** What stood between the player and the world while frames were taken, which a caller that only reads the reply would miss. */
+	private static final class Obstacles {
+		private JsonObject screen;
+		private int paused, frames;
+
+		/** Called on the render thread for each frame taken. */
+		synchronized void look() {
+			this.frames++;
+			if (this.screen == null && ClientMc.screen() != null) this.screen = Screens.describe(ClientMc.screen());
+			if (Minecraft.getInstance().isPaused()) this.paused++;
+		}
+
+		synchronized void tell(JsonObject out) {
+			if (this.screen != null) out.add("screen", this.screen);
+			if (this.paused == 0) return;
+			if (this.frames > 1) out.addProperty("paused_frames", this.paused);
+			out.addProperty("warning", (this.frames > 1 ? "the game was paused in " + this.paused + " of " + this.frames + " frames" : "the game is paused") + ", so nothing moves. Use close first");
+		}
+	}
+
 	private static Grabber.Stage stage(Args args) {
 		return args.choice("stage", Grabber.Stage.class, Grabber.Stage.FINAL);
 	}
@@ -155,13 +175,16 @@ public final class Frames {
 		Grabber.Stage stage = stage(call.args);
 		long before = ClientBridge.TICK.run(call, Frames::count);
 		boolean[] taken = {false};
+		Obstacles obstacles = new Obstacles();
 		try (Grabber grabber = Grabber.open(stage, crop, 1, before, time -> {
 			if (taken[0]) return -1;
 			taken[0] = true;
+			obstacles.look();
 			return 0;
 		})) {
 			Grabber.Frame frame = take(call, grabber);
 			JsonObject about = about(frame);
+			obstacles.tell(about);
 			reply.image(about, encode(frame));
 			return about;
 		}
@@ -176,8 +199,13 @@ public final class Frames {
 		long before = ClientBridge.TICK.run(call, Frames::count);
 		long started = System.nanoTime();
 		long[] next = {0};
+		Obstacles obstacles = new Obstacles();
 		int sent = 0;
-		try (Grabber grabber = Grabber.open(stage, crop, BACKLOG, before, time -> next[0] < wanted ? next[0]++ : -1)) {
+		try (Grabber grabber = Grabber.open(stage, crop, BACKLOG, before, time -> {
+			if (next[0] >= wanted) return -1;
+			obstacles.look();
+			return next[0]++;
+		})) {
 			while (sent + grabber.dropped().size() < wanted) {
 				Grabber.Frame frame;
 				try {
@@ -199,6 +227,7 @@ public final class Frames {
 			JsonArray dropped = new JsonArray();
 			grabber.dropped().forEach(dropped::add);
 			out.add("dropped", dropped);
+			obstacles.tell(out);
 			return out;
 		}
 	}
@@ -234,6 +263,7 @@ public final class Frames {
 		long before = ClientBridge.TICK.run(call, Frames::count);
 		long[] start = {0}, last = {-1};
 		AtomicBoolean finished = new AtomicBoolean();
+		Obstacles obstacles = new Obstacles();
 		long sent = 0, ended = 0;
 		int[] size = null;
 		try (Grabber grabber = Grabber.open(stage(call.args), crop(call.args), RAW_BACKLOG, before, time -> {
@@ -241,6 +271,7 @@ public final class Frames {
 			if (last[0] < 0) start[0] = time;
 			long index = (time - start[0]) * fps / 1_000_000_000L;
 			if (index <= last[0] || index >= total) return -1;
+			obstacles.look();
 			return last[0] = index;
 		})) {
 			while (true) {
@@ -270,6 +301,7 @@ public final class Frames {
 			out.addProperty("frames", Math.min(total, Math.max(last[0] + 1, (ended - start[0]) * fps / 1_000_000_000L)));
 			out.addProperty("drawn", sent);
 			out.addProperty("dropped", grabber.dropped().size());
+			obstacles.tell(out);
 			return out;
 		}
 	}
@@ -292,6 +324,7 @@ public final class Frames {
 		// The next frame wanted: any after this many. Then its place in the result.
 		long[] next = {Long.MAX_VALUE, -1};
 		long started = System.nanoTime();
+		Obstacles obstacles = new Obstacles();
 		int sent = 0;
 		int[] size = null;
 		// The render thread copies one frame after each step and none in between.
@@ -299,6 +332,7 @@ public final class Frames {
 			synchronized (next) {
 				if (count <= next[0]) return -1;
 				next[0] = Long.MAX_VALUE;
+				obstacles.look();
 				return next[1];
 			}
 		})) {
@@ -341,6 +375,7 @@ public final class Frames {
 		out.addProperty("fixed_fps", fps);
 		out.addProperty("elapsed_ms", (System.nanoTime() - started) / 1_000_000);
 		if (!raw) out.add("dropped", new JsonArray());
+		obstacles.tell(out);
 		return out;
 	}
 

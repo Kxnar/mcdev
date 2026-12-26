@@ -1,6 +1,9 @@
 package dev.mcdev;
 
 import java.nio.charset.StandardCharsets;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.stream.Collectors;
@@ -14,7 +17,7 @@ import net.minecraft.resources.Identifier;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.packs.PackType;
 
-/** Applies one edited data file through the game's own /reload. */
+/** Applies edited data files through one run of the game's own /reload. */
 final class DataReload {
 	/** What /reload rebuilds. Everything else is read once, when the world or the registries load. */
 	private static final Set<String> RELOADABLE = Stream.of("recipe", "tags", "loot_table", "advancement", "function", "predicate", "item_modifier", "structure").map(Mc::folder).collect(Collectors.toSet());
@@ -24,47 +27,56 @@ final class DataReload {
 	}
 
 	static JsonObject reload(Call call) {
-		Identifier id = call.args.id("id");
-		String folder = id.getPath().split("/", 2)[0];
-		if (!RELOADABLE.contains(folder)) throw new Failure("restart_required", "/reload does not cover " + folder + " files");
-		boolean merged = folder.equals("tags");
-		boolean recipe = folder.equals(RECIPES) && id.getPath().endsWith(".json");
-
-		record Started(Substitutions.Edit edit, byte[] previous, JsonElement wanted, CompletableFuture<Void> done) {
+		record Started(List<Substitutions.Applied> applied, Map<Identifier, JsonElement> recipes, CompletableFuture<Void> done) {
 		}
 		Started started = World.THREAD.run(call, () -> {
 			MinecraftServer server = World.server();
-			Substitutions.Edit edit = Substitutions.prepare(PackType.SERVER_DATA, id, server.getResourceManager(), merged);
-			// Checking first keeps a typo from disturbing the running game.
-			JsonElement json = id.getPath().endsWith(".json") ? parse(id, edit.bytes()) : null;
-			JsonElement wanted = recipe ? Mc.normalise(server, id, json) : null;
-			byte[] previous = Substitutions.put(edit);
-			return new Started(edit, previous, wanted, server.reloadResources(server.getPackRepository().getSelectedIds()));
+			List<Substitutions.Edit> edits = Substitutions.prepare(PackType.SERVER_DATA, call.args, server.getResourceManager(), DataReload::merged);
+			Map<Identifier, JsonElement> recipes = new HashMap<>();
+			for (Substitutions.Edit edit : edits) {
+				Identifier id = edit.id();
+				if (!RELOADABLE.contains(folder(id))) throw new Failure("restart_required", "/reload does not cover " + folder(id) + " files");
+				if (!id.getPath().endsWith(".json")) continue;
+				// Checking first keeps a typo from disturbing the running game.
+				JsonElement json = parse(id, edit.bytes());
+				if (folder(id).equals(RECIPES)) recipes.put(id, Mc.normalise(server, id, json));
+			}
+			List<Substitutions.Applied> applied = Substitutions.put(edits);
+			return new Started(applied, recipes, server.reloadResources(server.getPackRepository().getSelectedIds()));
 		});
 		return World.THREAD.await(call, () -> {
-			throw Substitutions.undo(started.edit, started.previous, "reloading " + id + " did not finish in time");
+			throw Substitutions.undo(started.applied, "the reload did not finish in time");
 		}, () -> {
 			if (!started.done.isDone()) return null;
 			MinecraftServer server = World.server();
 			if (started.done.isCompletedExceptionally()) {
-				throw Substitutions.undo(started.edit, started.previous, "Minecraft rejected the reload: " + Failure.of(started.done).getMessage());
+				throw Substitutions.undo(started.applied, "Minecraft rejected the reload: " + Failure.of(started.done).getMessage());
 			}
-			if (!Substitutions.effective(started.edit, server.getResourceManager(), merged)) {
-				throw Substitutions.undo(started.edit, started.previous, id + " did not become the effective file");
-			}
-			JsonObject out = new JsonObject();
-			out.addProperty("id", id.toString());
-			out.addProperty("side", "server");
-			out.addProperty("pack", started.edit.pack());
-			out.addProperty("source", started.edit.file().toString());
-			out.addProperty("tick", World.tick(server));
-			if (recipe) {
+			JsonObject out = Substitutions.result(started.applied, edit -> {
+				Identifier id = edit.id();
+				if (!Substitutions.effective(edit, server.getResourceManager(), merged(id))) {
+					throw Substitutions.undo(started.applied, id + " did not become the effective file");
+				}
+				JsonObject file = new JsonObject();
+				JsonElement wanted = started.recipes.get(id);
+				if (wanted == null) return file;
 				JsonElement live = Mc.recipe(server.overworld(), recipeId(id));
-				if (!started.wanted.equals(live)) throw Substitutions.undo(started.edit, started.previous, "the loaded recipe " + id + " differs from the file");
-				out.add("recipe", live);
-			}
+				if (!wanted.equals(live)) throw Substitutions.undo(started.applied, "the loaded recipe " + id + " differs from the file");
+				file.add("recipe", live);
+				return file;
+			});
+			out.addProperty("side", "server");
+			out.addProperty("tick", World.tick(server));
 			return out;
 		});
+	}
+
+	private static String folder(Identifier id) {
+		return id.getPath().split("/", 2)[0];
+	}
+
+	private static boolean merged(Identifier id) {
+		return folder(id).equals("tags");
 	}
 
 	private static Identifier recipeId(Identifier file) {

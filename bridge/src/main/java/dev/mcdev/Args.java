@@ -2,6 +2,7 @@ package dev.mcdev;
 
 import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
@@ -138,6 +139,20 @@ public final class Args {
 
 	public Identifier id(String key) {
 		return parseId(key, this.string(key));
+	}
+
+	/** The IDs under ids, or the one under id. */
+	public List<Identifier> idOrIds(int max) {
+		if (!this.has("ids")) return List.of(this.id("id"));
+		if (this.has("id")) throw Failure.badRequest("give id or ids, not both");
+		JsonElement value = this.require("ids");
+		if (!value.isJsonArray() || value.getAsJsonArray().isEmpty() || value.getAsJsonArray().size() > max) throw Failure.badRequest("ids must be a list of 1 to " + max + " IDs");
+		Set<Identifier> out = new LinkedHashSet<>();
+		for (JsonElement element : value.getAsJsonArray()) {
+			if (!element.isJsonPrimitive()) throw Failure.badRequest("ids must be text");
+			out.add(parseId("ids", element.getAsString()));
+		}
+		return List.copyOf(out);
 	}
 
 	public static Identifier parseId(String key, String text) {

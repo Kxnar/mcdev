@@ -24,6 +24,7 @@ public final class World {
 
 	private static volatile MinecraftServer server;
 	private static volatile boolean owned;
+	private static volatile boolean entered;
 	private static volatile CompletableFuture<Boolean> stopped = new CompletableFuture<>();
 	public static final GameThread THREAD = new GameThread("server", () -> server);
 
@@ -49,6 +50,7 @@ public final class World {
 		stopped = new CompletableFuture<>();
 		server = started;
 		owned = isOwned;
+		entered |= isOwned;
 		if (!isOwned) {
 			Bridge.LOGGER.warn("Ignoring {}: only the test world can be driven", world);
 			return;
@@ -124,6 +126,11 @@ public final class World {
 
 	public static boolean loaded() {
 		return server != null && owned;
+	}
+
+	/** Whether the test world has been open since the game started. */
+	public static boolean entered() {
+		return entered;
 	}
 
 	public static MinecraftServer server() {

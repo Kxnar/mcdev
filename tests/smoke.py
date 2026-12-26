@@ -5,7 +5,7 @@ Start the game first (see README), then: tests/smoke.py [NAME...]
 Names select checks whose name contains one of them. Needs ffmpeg. All of them take about a minute.
 Pictures and videos are kept if a check fails or KEEP is set.
 """
-import json, os, shutil, struct, subprocess, sys, tempfile, time
+import json, os, shutil, struct, subprocess, sys, tempfile, threading, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 FIXTURE = os.environ.get("FIXTURE", os.path.join(HERE, "fixture"))
@@ -60,8 +60,7 @@ def equal(a, b):
 
 def fresh():
     """A known place to stand, with nothing around."""
-    while mc("tree")["screen"]["class"] != "none":
-        mc("key", "escape")
+    mc("close")
     mc("resume")
     for command in ("gamemode survival @s", "clear @s", "fill -8 65 -8 12 70 12 air", "kill @e[type=!player]"):
         try:
@@ -128,6 +127,56 @@ def chest():
     assert "screen" in kinds, kinds
     mc("state", "nbt", 0, 65, 2)
     mc("state", "components")
+
+
+@check
+def closing():
+    fresh()
+    # Escape alone would open the pause menu here.
+    nothing = mc("close")
+    equal((nothing["closed"], nothing["dispatched"], nothing["screen"]["class"]), ([], False, "none"))
+    mc("key", "escape")
+    assert "PauseScreen" in mc("tree")["screen"]["class"]
+    refused("screen_open", "use")
+    refused("game_paused", "tick", "rate", 100, "--for", 5)
+    options = next(w for w in mc("tree")["widgets"] if w.get("label") == "Options...")
+    mc("click", "widget", options["id"], "--revision", mc("tree")["revision"])
+    # Back through the options and, except where Escape skips it, the pause menu.
+    equal(len(mc("close")["closed"]), 1 if OLD else 2)
+    equal(mc("tree")["screen"]["class"], "none")
+    mc("tick", "rate", 100, "--for", 5)
+    # Chat closes even while it suggests commands.
+    mc("key", "key.chat")
+    mc("type", "/gamem")
+    mc("close")
+    equal(mc("tree")["screen"]["class"], "none")
+    # Nobody may skip this one with Escape.
+    mc("command", "kill @s")
+    mc("wait", "screen", "DeathScreen")
+    refused("screen_open", "close")
+    tree = mc("tree")
+    time.sleep(1.5)  # Its buttons wait for a second.
+    tree = mc("tree")
+    mc("click", "widget", next(w["id"] for w in tree["widgets"] if w.get("active", True)), "--revision", tree["revision"])
+    mc("wait", "screen", "none")
+
+
+@check
+def rules():
+    # What GUIDE.md says to turn on. The world holds still without them.
+    new = VERSION not in ("1.20.1", "1.21.1")
+    for rule in ("advance_time", "advance_weather", "spawn_mobs") if new else ("doDaylightCycle", "doWeatherCycle", "doMobSpawning"):
+        mc("command", f"gamerule {rule} true")
+        mc("command", f"gamerule {rule} false")
+
+
+@check
+def looking():
+    fresh()
+    equal(mc("look", "--at", 0, 64, 3)["target"]["pos"], [0, 64, 3])
+    # The eyes are at 0.5 66.62 0.5, so this is 45 degrees up and straight ahead.
+    ahead = mc("look", "--at", 0.5, 67.62, 1.5)
+    assert abs(ahead["pitch"] + 45) < 0.1 and abs(ahead["yaw"]) < 0.1, ahead
 
 
 @check
@@ -217,6 +266,42 @@ def pictures():
 
 
 @check
+def menus_in_pictures():
+    fresh()
+    png, film = os.path.join(TMP, "menu.png"), os.path.join(TMP, "menu.mp4")
+    clear = mc("shot", "--out", png)
+    assert "screen" not in clear and "warning" not in clear, clear
+    clear = mc("record", film, "--seconds", 0.3)
+    assert "screen" not in clear and "warning" not in clear, clear
+    # An open screen that lets the game go on is only named.
+    mc("key", "key.inventory")
+    seen = mc("shot", "--out", png)
+    assert "InventoryScreen" in seen["screen"]["class"] and "warning" not in seen, seen
+    mc("close")
+    mc("key", "escape")
+    for seen in (mc("shot", "--out", png), mc("record", film, "--seconds", 0.3), mc("capture", "--frames", 3)):
+        assert "PauseScreen" in seen["screen"]["class"] and "close" in seen["warning"], seen
+    equal(seen["paused_frames"], 3)
+    mc("close")
+
+
+@check
+def sheets():
+    paths = [os.path.join(TMP, f"tile{n}.png") for n in range(3)]
+    mc("shot", "--out", paths[0])
+    mc("shot", "--crop", 0, 0, 100, 300, "--out", paths[1])
+    shutil.copy(paths[0], paths[2])
+    last, out = open(paths[2], "rb").read(), os.path.join(TMP, "tiles.png")
+    refused("bad_request", "sheet", *paths)
+    equal(open(paths[2], "rb").read(), last)
+    equal(mc("sheet", *paths, "--out", out, "--width", 200)["tiles"], [2, 2])
+    width, height = size(open(paths[0], "rb").read())
+    equal(size(open(out, "rb").read()), (404, 2 * (200 * height // width) + 4))
+    refused("bad_request", "sheet", *paths, "--out", out, "--tiles", "2x1")
+    refused("bad_request", "sheet", *paths, "--out", paths[1])
+
+
+@check
 def tweaks():
     equal(mc("tweak", "speed", 7)["value"], 7)
     equal(mc("tree")["parts"][0]["value"], 7)
@@ -257,6 +342,51 @@ def reloads():
     with edited(gem, "minecraft:diamond", "minecraft:nothing_like_it"):
         refused("invalid_resource", "reload", "data", f"fixture:{folder}/gem.json")
     mc("reload", "data", f"fixture:{folder}/gem.json")
+
+
+@check
+def bundled_packs():
+    assets = os.path.join(FIXTURE, "src/main/resources")
+    extra = os.path.join(assets, "resourcepacks/extra/assets/fixture")
+    pack = mc("state", "resource", "fixture:only.txt")["pack"]
+    assert pack.endswith(":extra"), pack
+    with edited(f"{extra}/only.txt", "extra", "changed"), edited(f"{extra}/second.txt", "extra", "changed"), edited(f"{extra}/shared.txt", "extra", "changed"):
+        # Nothing else has the first, so its pack need not be named.
+        equal(mc("reload", "assets", "fixture:only.txt")["pack"], pack)
+        assert mc("state", "resource", "fixture:only.txt")["reloaded"]
+        refused("restart_required", "reload", "assets", "fixture:shared.txt")
+        both = mc("reload", "assets", "fixture:shared.txt", "fixture:second.txt", "--pack", "extra")
+        equal([f["pack"] for f in both["files"]], [pack, pack])
+        assert mc("state", "resource", "fixture:shared.txt")["reloaded"]
+    refused("not_found", "reload", "assets", "fixture:only.txt", "--pack", "missing")
+    refused("not_loaded", "reload", "assets", "fixture:unused.txt")
+    # One that cannot be reloaded leaves all of them alone.
+    refused("not_found", "reload", "assets", "fixture:second.txt", "fixture:none.txt")
+    mc("reload", "assets", "fixture:only.txt", "fixture:second.txt", "fixture:shared.txt", "--pack", "extra")
+
+
+@check
+def watching():
+    extra = os.path.join(FIXTURE, "src/main/resources/resourcepacks/extra/assets/fixture")
+    lang = os.path.join(FIXTURE, "src/main/resources/assets/fixture/lang/en_us.json")
+    watcher = subprocess.Popen([MCDEV, "watch"], cwd=FIXTURE, stdout=subprocess.PIPE)
+    # A line that never comes ends the watcher, and with it the reading.
+    deadline = threading.Timer(60, watcher.kill)
+    deadline.start()
+    try:
+        assert "watching" in json.loads(watcher.stdout.readline())
+        with edited(f"{extra}/only.txt", "extra", "watched"), edited(f"{extra}/second.txt", "extra", "watched"), edited(lang, "Hello", "Watched"):
+            found = {line.get("pack"): line for line in (json.loads(watcher.stdout.readline()) for _ in range(2))}
+            equal(found["extra"]["ids"], ["fixture:only.txt", "fixture:second.txt"])
+            equal(len(found["extra"]["result"]["files"]), 2)
+            equal(found[None]["id"], "fixture:lang/en_us.json")
+            assert "result" in found[None], found
+        for _ in range(2):
+            assert "result" in json.loads(watcher.stdout.readline())
+    finally:
+        deadline.cancel()
+        watcher.terminate()
+        watcher.wait(5)
 
 
 @check

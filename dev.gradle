@@ -102,8 +102,8 @@ class PrepareRun implements Action<Task>, Serializable {
 
 	private static void prepareClient(Path game) {
 		def options = game.resolve('options.txt')
-		// Only the options that would stop an unattended first start.
-		if (!Files.exists(options)) Files.writeString(options, 'onboardAccessibility:false\npauseOnLostFocus:false\n')
+		// Only the options that would stop an unattended first start, or cover its pictures with hints.
+		if (!Files.exists(options)) Files.writeString(options, 'onboardAccessibility:false\npauseOnLostFocus:false\ntutorialStep:none\n')
 	}
 
 	private static void prepareServer(Path game) {

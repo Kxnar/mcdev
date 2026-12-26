@@ -174,13 +174,14 @@ enum Verb {
         #[arg(value_parser = name::<TreeView>)]
         view: Option<TreeView>,
     },
-    /// Turn the player: look YAW PITCH, look --at X Y Z, or look --entity UUID
+    /// Turn the player: look YAW PITCH, look --at X Y Z, or look --entity UUID. Whole numbers aim at that block,
+    /// and with a decimal point at exactly that point
     Look {
         #[arg(requires = "pitch", conflicts_with_all = ["at", "entity"])]
         yaw: Option<f32>,
         pitch: Option<f32>,
         #[arg(long, num_args = 3, value_names = ["X", "Y", "Z"])]
-        at: Option<Vec<i32>>,
+        at: Option<Vec<Coordinate>>,
         #[arg(long, value_parser = name::<Face>, requires = "at")]
         face: Option<Face>,
         #[arg(long)]
@@ -235,6 +236,8 @@ enum Verb {
         #[arg(long)]
         hold: Vec<String>,
     },
+    /// Close whatever screen is open. Does nothing if none is, where key escape would open the pause menu
+    Close,
     /// Press a key such as escape, e or f3, or a mapping such as key.inventory
     Key {
         key: String,
@@ -397,12 +400,17 @@ enum Verb {
     RecordWorker { record: String },
     #[command(hide = true)]
     LaunchWorker { script: PathBuf },
-    /// Put evenly spaced frames of a recording or capture directory into one picture
+    /// Put evenly spaced frames of a recording or capture directory, or several pictures, into one picture
+    #[command(override_usage = "mcdev sheet [OPTIONS] <VIDEO_OR_DIRECTORY> <OUT>\n       mcdev sheet [OPTIONS] <PICTURE>... --out <OUT>")]
     Sheet {
-        input: PathBuf,
-        out: PathBuf,
-        #[arg(long, default_value = "4x3", value_parser = grid)]
-        tiles: (u32, u32),
+        /// A video or directory and the picture to write, or several pictures with --out
+        #[arg(required = true)]
+        files: Vec<PathBuf>,
+        #[arg(long, short)]
+        out: Option<PathBuf>,
+        /// Columns and rows, 4x3 by default. Pictures get as many as they need
+        #[arg(long, value_parser = grid)]
+        tiles: Option<(u32, u32)>,
         /// Width of each frame
         #[arg(long, default_value_t = 480)]
         width: u32,
@@ -438,7 +446,7 @@ enum Verb {
         #[command(subcommand)]
         what: Tracing,
     },
-    /// Run files of commands and expectations, see the README
+    /// Run files of commands and expectations, described in GUIDE.md under Repeatable checks
     Test {
         #[arg(required = true)]
         files: Vec<PathBuf>,
@@ -665,10 +673,22 @@ enum Tracing {
 enum Files {
     /// Every edited Java source, mixins included. With JetBrains' Java any change, else method bodies
     Java,
-    /// A client file, such as example:textures/block/lamp.png
-    Assets { id: String },
-    /// A server file, such as example:recipe/lamp.json
-    Data { id: String },
+    /// Client files, such as example:textures/block/lamp.png. Several take one reload
+    Assets {
+        #[arg(required = true)]
+        ids: Vec<String>,
+        /// Directory name in resourcepacks/, if the file is there and elsewhere too
+        #[arg(long)]
+        pack: Option<String>,
+    },
+    /// Server files, such as example:recipe/lamp.json. Several take one reload
+    Data {
+        #[arg(required = true)]
+        ids: Vec<String>,
+        /// Directory name in resourcepacks/, if the file is there and elsewhere too
+        #[arg(long)]
+        pack: Option<String>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -705,6 +725,24 @@ fn duration(text: &str) -> Result<u64, String> {
     match text[..split].parse::<f64>() {
         Ok(n) if n > 0.0 && n * scale <= 3_600_000.0 => Ok((n * scale).ceil() as u64),
         _ => Err("expected a time between 1ms and 60m".into()),
+    }
+}
+
+/// One number of `look --at`. A decimal point asks for the point itself instead of the block there.
+#[derive(Clone, Copy, Debug)]
+struct Coordinate {
+    value: f64,
+    exact: bool,
+}
+
+impl std::str::FromStr for Coordinate {
+    type Err = String;
+
+    fn from_str(text: &str) -> Result<Self, String> {
+        let exact = text.contains('.');
+        // Whole numbers are blocks, which have a limited range.
+        let value = if exact { text.parse().ok().filter(|n: &f64| n.is_finite()) } else { text.parse::<i32>().ok().map(f64::from) };
+        value.map(|value| Coordinate { value, exact }).ok_or_else(|| "expected a number".into())
     }
 }
 
@@ -777,7 +815,7 @@ fn shot(action: ShotAction, fill: impl FnOnce(&mut Shot)) -> Request {
 }
 
 fn reload(action: ReloadAction, id: Option<String>, value: Option<Value>) -> Request {
-    Request::Reload(Reload { action: Some(action), id, value, timeout_ms: None })
+    Request::Reload(Reload { action: Some(action), id, value, ..Reload::default() })
 }
 
 fn record(action: RecordAction, filming: Filming) -> Request {
@@ -871,7 +909,12 @@ fn to_request(verb: Verb) -> Result<Request, Error> {
         Verb::Tree { view } => Request::Tree(Tree { view, timeout_ms: None }),
         Verb::Look { yaw, pitch, at, face, entity } => act(ActAction::Look, |a| {
             (a.yaw, a.pitch, a.face, a.uuid) = (yaw, pitch, face, entity);
-            a.pos = at.and_then(|p| p.try_into().ok());
+            let at = at.unwrap_or_default();
+            if at.iter().any(|c| c.exact) {
+                a.at = at.iter().map(|c| c.value).collect::<Vec<_>>().try_into().ok();
+            } else {
+                a.pos = at.iter().map(|c| c.value as i32).collect::<Vec<_>>().try_into().ok();
+            }
         }),
         Verb::Move { direction, ticks, sprint } => act(ActAction::Move, |a| {
             (a.direction, a.ticks, a.sprint) = (Some(direction), ticks, sprint.then_some(true));
@@ -887,6 +930,7 @@ fn to_request(verb: Verb) -> Result<Request, Error> {
         Verb::Key { key, ticks, hold, revision } => act(ActAction::Key, |a| {
             (a.key, a.ticks, a.modifiers, a.revision) = (Some(key), ticks, held(hold), revision);
         }),
+        Verb::Close => act(ActAction::Close, |_| {}),
         Verb::Hotbar { slot } => act(ActAction::Key, |a| a.key = Some(format!("key.hotbar.{slot}"))),
         Verb::Click { at, buttons, double } => {
             let mut a = Act { action: Some(ActAction::Click), revision: Some(at.revision), ..Act::default() };
@@ -970,8 +1014,8 @@ fn to_request(verb: Verb) -> Result<Request, Error> {
         Verb::Highlight { clear: true, .. } => shot(ShotAction::ClearHighlights, |_| {}),
         Verb::Highlight { pos, entity, seconds, .. } => shot(ShotAction::Highlight, |s| (s.pos, s.uuid, s.seconds) = (pos.get(), entity, seconds)),
         Verb::Reload { what: Files::Java } => reload(ReloadAction::Java, None, None),
-        Verb::Reload { what: Files::Assets { id } } => reload(ReloadAction::Assets, Some(id), None),
-        Verb::Reload { what: Files::Data { id } } => reload(ReloadAction::Data, Some(id), None),
+        Verb::Reload { what: Files::Assets { ids, pack } } => Request::Reload(Reload::files(ReloadAction::Assets, ids, pack)),
+        Verb::Reload { what: Files::Data { ids, pack } } => Request::Reload(Reload::files(ReloadAction::Data, ids, pack)),
         Verb::Tweak { what: Some(TweakVerb::List), .. } => reload(ReloadAction::TweakList, None, None),
         Verb::Tweak { what: Some(TweakVerb::Reset { id }), .. } => reload(ReloadAction::TweakReset, id, None),
         Verb::Tweak { what: None, id, value } => {
@@ -1028,7 +1072,7 @@ pub fn dispatch(run: &Run, request: &Request, cancel: &Cancel) -> Result<(Value,
     match request {
         Request::State(state) if state.target == Some(StateTarget::Logs) => logs::read(run, state).map(|log| (log, Images::None)),
         Request::Record(record) => video::record(run, record).map(|result| (result, Images::None)),
-        _ => link::send(run, request, cancel),
+        _ => link::send(run, request, cancel).map_err(|error| logs::explain(run, error)),
     }
 }
 
@@ -1038,7 +1082,7 @@ pub fn run_verb(run: &Run, cli: Cli) -> Result<Output, Error> {
     match &cli.verb {
         Verb::RecordWorker { record } => return video::work(run, record).map(|()| Output::None),
         Verb::LaunchWorker { script } => return lifecycle::work(run, script).map(|()| Output::None),
-        Verb::Sheet { input, out, tiles: (columns, rows), width } => return video::sheet(input, out, *columns, *rows, *width).map(Output::Json),
+        Verb::Sheet { files, out, tiles, width } => return video::sheet(files, out.as_deref(), *tiles, *width).map(Output::Json),
         Verb::Diff { a, b, out, threshold } => return image::diff(a, b, out.as_deref(), *threshold).map(Output::Json),
         Verb::Watch => return watch::watch(run, show).map(|()| Output::None),
         Verb::Test { files } => {
@@ -1141,6 +1185,9 @@ mod tests {
             ("mcdev interact 0 65 2", "mc_act", json!({"action": "interact", "pos": [0, 65, 2]})),
             ("mcdev look -90 10", "mc_act", json!({"action": "look", "yaw": -90.0, "pitch": 10.0})),
             ("mcdev look --at -1 65 2", "mc_act", json!({"action": "look", "pos": [-1, 65, 2]})),
+            ("mcdev look --at -1 66.6 2", "mc_act", json!({"action": "look", "at": [-1.0, 66.6, 2.0]})),
+            ("mcdev look --at 1.0 65.0 2.0", "mc_act", json!({"action": "look", "at": [1.0, 65.0, 2.0]})),
+            ("mcdev close", "mc_act", json!({"action": "close"})),
             ("mcdev click slot 3 --revision 7 --hold shift", "mc_act", json!({"action": "click", "slot": 3, "revision": 7, "modifiers": ["shift"]})),
             ("mcdev hover part mod:energy --revision 7", "mc_act", json!({"action": "hover", "part": "mod:energy", "revision": 7})),
             ("mcdev drag slot 3 slot 10 --revision 7", "mc_act", json!({"action": "drag", "slot": 3, "to_slot": 10, "revision": 7})),
@@ -1165,6 +1212,8 @@ mod tests {
             ("mcdev record start --stage ui", "mc_record", json!({"action": "start", "stage": "ui"})),
             ("mcdev record stop", "mc_record", json!({"action": "stop"})),
             ("mcdev reload java", "mc_reload", json!({"action": "java"})),
+            ("mcdev reload assets a:b.png", "mc_reload", json!({"action": "assets", "id": "a:b.png"})),
+            ("mcdev reload assets a:b.png a:c.png --pack extra", "mc_reload", json!({"action": "assets", "ids": ["a:b.png", "a:c.png"], "pack": "extra"})),
             ("mcdev shot --crop 0 0 320 180", "mc_screenshot", json!({"action": "shot", "crop": [0, 0, 320, 180]})),
             ("mcdev hitboxes on", "mc_screenshot", json!({"action": "hitboxes", "on": true})),
             ("mcdev highlight --clear", "mc_screenshot", json!({"action": "clear_highlights"})),

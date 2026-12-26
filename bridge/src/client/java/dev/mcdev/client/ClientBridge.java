@@ -133,6 +133,12 @@ public final class ClientBridge implements ClientModInitializer, ClientSide {
 		return null;
 	}
 
+	/** Whether the game gave up opening the test world. It says why only in its log. */
+	private static boolean worldFailed() {
+		Screen screen = ClientMc.screen();
+		return screen instanceof TitleScreen && !World.entered() || ClientMc.offersRepair(screen);
+	}
+
 	/** The world a request may act on. Call it on the client thread. */
 	static Minecraft inWorld() {
 		Minecraft minecraft = Minecraft.getInstance();
@@ -163,6 +169,12 @@ public final class ClientBridge implements ClientModInitializer, ClientSide {
 					asked[0] = Screens.revision();
 					asked[1] = System.nanoTime();
 				} else if (System.nanoTime() - asked[1] > QUESTION_NANOS) {
+					if (opened && worldFailed()) {
+						// The CLI adds what the log says.
+						JsonObject detail = new JsonObject();
+						detail.add("screen", Screens.describe(ClientMc.screen()));
+						throw new Failure("world_failed", "the test world did not load", detail);
+					}
 					throw new Failure("screen_waiting", missing[0] + " and it waits for a choice. Read tree and click one", Screens.describe(ClientMc.screen()));
 				}
 				return null;

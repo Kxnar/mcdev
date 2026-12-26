@@ -331,7 +331,8 @@ public final class Router {
 		Args args = call.args;
 		ReloadAction action = args.choice("action", ReloadAction.class, null);
 		switch (action) {
-			case ASSETS, DATA, TWEAK_RESET -> args.only("id");
+			case ASSETS, DATA -> args.only("id", "ids", "pack");
+			case TWEAK_RESET -> args.only("id");
 			case JAVA, TWEAK_LIST -> args.only();
 			case TWEAK_SET -> args.only("id", "value");
 		}

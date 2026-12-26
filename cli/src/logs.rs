@@ -65,6 +65,15 @@ fn shorten(text: &str) -> String {
     format!("{}\n… {} more characters", &text[..end], text.len() - end)
 }
 
+fn describe(entry: &Entry) -> Value {
+    let mut out = json!({"time": entry.time, "level": entry.level, "thread": entry.thread, "text": shorten(&entry.text)});
+    // A long stack trace is cut before the part that matters most.
+    if let Some(cause) = cause(&entry.text) {
+        out["cause"] = json!(cause);
+    }
+    out
+}
+
 fn modified(path: &Path) -> Option<SystemTime> {
     path.metadata().and_then(|m| m.modified()).ok()
 }
@@ -116,7 +125,7 @@ pub fn read(run: &Run, args: &State) -> Result<Value, Error> {
     let found: Vec<Entry> = entries(&text).into_iter().filter(|e| e.level >= least && e.text.to_lowercase().contains(&wanted)).collect();
     let limit = args.limit.unwrap_or(100) as usize;
     let skipped = found.len().saturating_sub(limit);
-    let shown: Vec<Value> = found[skipped..].iter().map(|e| json!({"time": e.time, "level": e.level, "thread": e.thread, "text": shorten(&e.text)})).collect();
+    let shown: Vec<Value> = found[skipped..].iter().map(describe).collect();
     let mut out = json!({"file": path, "entries": shown, "cursor": format!("{}:{}", meta.ino(), start + whole as u64)});
     if skipped > 0 {
         out["earlier"] = json!(skipped);
@@ -128,6 +137,40 @@ pub fn read(run: &Run, args: &State) -> Result<Value, Error> {
         out["crash_report"] = crash;
     }
     Ok(out)
+}
+
+/// The root cause in a stack trace: what the last exception says.
+fn cause(text: &str) -> Option<&str> {
+    text.lines().filter_map(|line| line.trim_start().strip_prefix("Caused by: ")).last().or_else(|| {
+        // Without one, the exception is on the line above its first frame.
+        let lines: Vec<&str> = text.lines().collect();
+        lines.iter().position(|line| line.trim_start().starts_with("at ")).and_then(|n| n.checked_sub(1)).map(|n| lines[n])
+    })
+}
+
+/// Minecraft says only in its log why a world did not load, so an error about that gets those entries.
+pub fn explain(run: &Run, mut error: Error) -> Error {
+    if error.code != "world_failed" {
+        return error;
+    }
+    let args = State { level: Some(Level::Warn), limit: Some(u32::MAX), ..State::default() };
+    let entries = read(run, &args).ok().and_then(|mut log| log["entries"].as_array_mut().map(std::mem::take)).unwrap_or_default();
+    let text = |entry: &Value| entry["text"].as_str().unwrap_or_default().to_string();
+    // Minecraft's own words in every version. Other complaints, such as about Realms, are not about this.
+    match entries.iter().rfind(|e| text(e).contains("can't proceed with server load")) {
+        Some(found) => {
+            if let Some(cause) = found["cause"].as_str() {
+                error.message = format!("{}: {cause}", error.message);
+            }
+            error.message += ". Fix that and start the game again";
+            error.detail.get_or_insert(json!({}))["log"] = json!([found]);
+        }
+        None => {
+            error.message += ". The log may say why";
+            error.detail.get_or_insert(json!({}))["log"] = json!(entries[entries.len().saturating_sub(5)..]);
+        }
+    }
+    error
 }
 
 #[cfg(test)]
@@ -143,5 +186,12 @@ mod tests {
         assert!(found[1].text.ends_with("(B.java:1)") && found[1].text.starts_with("(mod) broke"));
         assert_eq!(found[2].text, "old style");
         assert!(Level::Error > Level::Info);
+    }
+
+    #[test]
+    fn a_stack_trace_has_a_cause() {
+        assert_eq!(cause("(mod) broke\na.Outer: x\n\tat a.B.c(B.java:1)\nCaused by: a.Middle: y\n\tat a.B\nCaused by: a.Root: z\n\t... 3 more"), Some("a.Root: z"));
+        assert_eq!(cause("(mod) broke\njava.lang.Error: x\n\tat a.B.c(B.java:1)"), Some("java.lang.Error: x"));
+        assert_eq!(cause("(mod) only words"), None);
     }
 }
