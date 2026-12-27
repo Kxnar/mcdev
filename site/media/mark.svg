@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 84 96">
+  <path fill="#ff667b" d="M0 24 42 0 84 24 42 48Z"/>
+  <path fill="#dc1f3a" d="M0 24 42 48V96L0 72Z"/>
+  <path fill="#99142b" d="M84 24 42 48V96L84 72Z"/>
+  <path transform="matrix(1 .571 0 1 0 24)" d="m9 15 9 9-9 9m12 0h12" stroke="white" stroke-width="5" fill="none"/>
+</svg>

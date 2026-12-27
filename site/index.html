@@ -1,261 +1,122 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="en">
 <head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<title>mcdev for Fabric mods</title>
-<meta name="description" content="A lightweight CLI and MCP server for testing Fabric mods in a real Minecraft client on Linux and Windows.">
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Atkinson+Hyperlegible+Next:wght@400;600&family=Pixelify+Sans:wght@500;600&family=JetBrains+Mono:wght@400;600&display=swap">
-<style>
-:root{color-scheme:dark;--deep:#0d1f23;--ground:#14313a;--raised:#1c414a;--line:#2f5d64;--ink:#f2f6ef;--soft:#a9c6c2;--copper:#dd7f60;--copper-ink:#2a0f07;--brass:#f3c65b;
---pixel:"Pixelify Sans",ui-rounded,system-ui,sans-serif;--mono:"JetBrains Mono",ui-monospace,monospace}
-*{box-sizing:border-box;min-width:0}
-html{scroll-behavior:smooth;scroll-padding-top:24px}
-body{margin:0;background:var(--ground);color:var(--ink);font:17px/1.6 "Atkinson Hyperlegible Next",system-ui,sans-serif;overflow-x:clip}
-h1,h2,h3{font-family:var(--pixel);font-weight:600;line-height:1.08;margin:0;text-wrap:balance}
-h1{font-size:clamp(34px,4.3vw,60px)}h2{font-size:clamp(29px,3.2vw,44px)}h3{font-size:22px}h4{font-size:17px;font-weight:600;margin:0}
-p{margin:0;max-width:62ch;text-wrap:pretty}a{color:inherit}
-code,pre{font-family:var(--mono);font-size:14px}pre{margin:0;overflow-x:auto;line-height:1.75}
-img,video{display:block;width:100%;height:auto}
-button,input{font:inherit}
-:focus-visible{outline:3px solid var(--brass);outline-offset:3px}
-.band{padding:clamp(44px,6vw,92px) max(5vw,18px)}
-.inner{max-width:1240px;margin:auto}
-.lead{color:var(--soft);margin-top:14px}
-.deep{background:var(--deep)}
-
-nav{display:flex;flex-wrap:wrap;align-items:center;gap:4px clamp(14px,2vw,24px)}
-nav b{font:600 27px/1 var(--pixel);margin-right:auto}
-nav a{text-decoration:none;padding:10px 0}nav a:hover{text-decoration:underline;text-underline-offset:5px}
-
-header{position:relative}
-.sky{padding:18px max(5vw,18px) 34px;background:linear-gradient(#293f66,#5a719c)}
-.sky h1{margin-top:clamp(28px,4vw,54px);max-width:15ch}
-.sky p{margin-top:16px;max-width:46ch;font-size:19px}
-.go{display:inline-block;margin-top:24px;padding:13px 22px;background:var(--brass);color:#2b1d02;font-weight:600;text-decoration:none;box-shadow:inset -4px -4px #b98a2c,inset 4px 4px #ffe9ae}
-.go:hover{background:#ffd877}
-.film{position:relative}
-.film button{position:absolute;right:max(5vw,18px);bottom:18px;min-height:44px;padding:0 16px;border:0;background:#0d1f23cc;color:var(--ink);cursor:pointer}
-@media(min-width:1000px){
-.sky{position:absolute;inset:0;z-index:1;background:linear-gradient(145deg,#101f3de6,#14264a8c 38%,transparent 60%)}
-.film button{z-index:2}}
-
-.split{display:grid;grid-template-columns:minmax(0,1.12fr) minmax(0,1fr);gap:clamp(20px,3vw,44px);margin-top:36px;align-items:stretch}
-@media(max-width:820px){.split{grid-template-columns:minmax(0,1fr)}}
-.shot{position:relative;align-self:start}.shot img{image-rendering:pixelated}
-.shot button{position:absolute;padding:0;border:0;background:none;cursor:pointer}
-.shot button.on{outline:3px solid var(--brass);outline-offset:1px;background:#f3c65b33}
-.read{display:flex;flex-direction:column;background:var(--deep)}
-.rows{flex:1 1 0;min-height:340px;overflow:auto}
-.rows button{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:2px 14px;width:100%;min-height:44px;padding:9px 16px;border:0;border-bottom:1px solid #1c3a40;background:none;color:inherit;text-align:left;cursor:pointer}
-.rows b{font:600 14px/1.5 var(--mono);overflow-wrap:anywhere}.rows i{font-style:normal;font-size:14px;color:var(--soft)}.rows span{grid-column:1/-1;color:var(--soft);font-size:15px;line-height:1.4}
-.rows button.on{background:var(--raised)}.rows button.on b{color:var(--brass)}
-.run{padding:14px 16px;background:#081518;border-top:3px solid var(--brass);color:var(--brass);overflow-wrap:anywhere}
-.note{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.35fr);gap:clamp(20px,3vw,44px);margin-top:44px;align-items:center}
-.note pre{padding:18px;background:var(--deep)}.note p{color:var(--soft);margin-top:10px}
-@media(max-width:820px){.note{grid-template-columns:minmax(0,1fr)}}
-
-.lenses{margin-top:34px;position:relative}
-.pick{display:flex;flex-wrap:wrap;gap:10px;margin-top:28px}
-.pick button{min-height:48px;padding:0 20px 0 14px;display:flex;align-items:center;gap:11px;border:2px solid var(--line);background:none;color:inherit;cursor:pointer}
-.pick button::before{content:"";width:16px;height:16px;background:var(--c);transform:rotate(45deg)}
-.pick button[aria-pressed=true]{border-color:var(--c);background:var(--raised)}
-.bars{display:grid;grid-template-columns:auto minmax(0,1fr);gap:10px 18px;align-items:center;margin-top:30px}
-.bars span{height:34px;background:var(--c);display:flex;align-items:center;justify-content:flex-end;padding-right:10px;color:#0d1f23;font-weight:600}
-
-.copper{background:var(--copper);color:var(--copper-ink)}.copper .lead{color:#3d1a0f}.copper :focus-visible{outline-color:#2a0f07}
-.cmp{position:relative;margin-top:34px;overflow:hidden;--x:50%}
-.cmp img+img{position:absolute;inset:0;clip-path:inset(0 0 0 var(--x))}
-.cmp::after{content:"";position:absolute;inset:0 auto 0 var(--x);width:4px;margin-left:-2px;background:var(--ink);pointer-events:none}
-.cmp input{position:absolute;inset:0;width:100%;height:100%;margin:0;opacity:0;cursor:ew-resize;touch-action:pan-y}
-.cmp:has(input:focus-visible){outline:3px solid #2a0f07;outline-offset:3px}
-.states{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px 28px;margin-top:18px}
-.states code{overflow-wrap:anywhere}.states div:last-child{text-align:right}
-.states strong{display:block}
-
-.tools{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,330px),1fr));gap:34px clamp(24px,4vw,56px);margin-top:36px}
-.tools p{color:var(--soft);margin:8px 0 12px}.tools code{display:block;color:var(--brass);line-height:1.8;overflow-wrap:anywhere}
-.steps{display:grid;gap:26px;align-content:start}.steps pre{padding:16px 18px;background:#081518}.steps p{margin-bottom:10px}
-.facts{margin:0;display:grid;gap:18px;align-content:start}.facts dt{font-weight:600}.facts dd{margin:2px 0 0;color:var(--soft)}
-footer{padding:30px max(5vw,18px);background:#081518;color:var(--soft);font-size:15px}footer .inner{display:flex;flex-wrap:wrap;gap:10px 40px;justify-content:space-between}
-@media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}}
-</style>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>mcdev · Test Minecraft mods with your coding agent</title>
+  <meta name="description" content="A lightweight CLI and MCP server for Fabric mod development. Give your coding agent a real Minecraft client on Linux or Windows.">
+  <link rel="icon" href="media/mark.svg">
+  <link rel="stylesheet" href="style.css">
+  <script defer src="showcase.js"></script>
 </head>
-<body>
-<header>
-  <div class="sky"><div class="inner">
-    <nav aria-label="Page"><b>mcdev</b><a href="#screen">Screens</a><a href="#ticks">Ticks</a><a href="#world">World</a><a href="#start">Start</a></nav>
-    <h1>Let your agent test your Fabric mod</h1>
-    <p>mcdev is a lightweight CLI and MCP server for Linux and Windows. Your agent can reproduce a bug in a private Minecraft world and show you the fix without opening a window.</p>
-    <a class="go" href="#start">Set it up</a>
-  </div></div>
-  <div class="film">
-    <video id="film" src="media/loop.mp4" poster="media/loop.webp" width="1596" height="870" muted loop playsinline aria-label="Three mirrors send beams of light into a brass cage around a turning crystal, which sends an amber beam to a kiln"></video>
-    <button id="play" type="button">Play</button>
-  </div>
-</header>
+<body id="top">
+  <nav aria-label="Main">
+    <a class="brand" href="#top"><img src="media/mark.svg" width="28" height="32" alt="">mcdev</a>
+    <a class="films-link" href="#film">Recordings</a>
+    <a href="#start">Get started</a>
+    <a href="https://github.com/Kxnar/mcdev/blob/main/GUIDE.md">Guide
+      <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M6 18 18 6M7 6h11v11"/></svg>
+    </a>
+    <a class="github" href="https://github.com/Kxnar/mcdev" aria-label="mcdev on GitHub">
+      <svg aria-hidden="true" viewBox="0 0 24 24" fill="currentColor" stroke="none"><path d="M12 .7a11.6 11.6 0 0 0-3.7 22.6c.6.1.8-.3.8-.6v-2.2c-3.2.7-3.9-1.4-3.9-1.4-.5-1.3-1.3-1.7-1.3-1.7-1.1-.7.1-.7.1-.7 1.2.1 1.8 1.2 1.8 1.2 1 1.8 2.7 1.3 3.4 1 .1-.8.4-1.3.7-1.6-2.6-.3-5.3-1.3-5.3-5.7 0-1.3.4-2.3 1.2-3.1-.1-.3-.5-1.5.1-3.1 0 0 1-.3 3.2 1.2a11 11 0 0 1 5.8 0c2.2-1.5 3.2-1.2 3.2-1.2.6 1.6.2 2.8.1 3.1a4.5 4.5 0 0 1 1.2 3.1c0 4.4-2.7 5.4-5.3 5.7.4.4.8 1.1.8 2.2v3.2c0 .3.2.7.8.6A11.6 11.6 0 0 0 12 .7Z"/></svg>
+      <span>GitHub</span>
+    </a>
+  </nav>
+  <main>
+    <header>
+      <h1>Test Minecraft mods with your coding agent.</h1>
+      <p>mcdev is a lightweight CLI and MCP server for Fabric on Linux and Windows.</p>
+    </header>
 
-<main>
-<section class="band" id="screen"><div class="inner">
-  <h2>It reads the screen as well as seeing it</h2>
-  <p class="lead">This is a mod’s own kiln, and what <code>mcdev tree</code> said about it at that moment. Pick anything to see the command an agent would send.</p>
-  <div class="split">
-    <div class="shot" id="shot"><img src="media/kiln.webp" width="600" height="560" alt="The Light Kiln screen: a light gauge, raw copper turning into ingots, and three redstone buttons"></div>
-    <div class="read"><div class="rows" id="rows"></div><code class="run" id="run" aria-live="polite"></code></div>
-  </div>
-  <div class="note">
-    <div><h3>Your mod can name what it draws</h3><p>Minecraft knows about slots and widgets, but not about a gauge you paint yourself. One optional class names it, listed as <code>mcdev:tree</code> in <code>fabric.mod.json</code>. It uses only Java’s own types, so your mod gains no dependency.</p></div>
-    <pre tabindex="0"><code>public final class DevTree implements Function&lt;Object, List&lt;Map&lt;String, Object&gt;&gt;&gt; {
-  public List&lt;Map&lt;String, Object&gt;&gt; apply(Object screen) {
-    return List.of(Map.of(
-        "id", "mymod:energy", "role", "gauge",
-        "value", 1198, "max", 1600,
-        "bounds", new int[] {191, 81, 10, 50}));
-  }
-}</code></pre>
-  </div>
-</div></section>
+    <section id="screen" aria-label="Screen inspector">
+      <h2 class="instruction">
+        <svg aria-hidden="true" viewBox="0 0 24 24"><path d="m8 8 13 5-5 2-2 6ZM4 4l2 2M9 2v2M2 9h2m0 5 2-2m6-6 2-2"/></svg>
+        <span id="instruction">How an agent tests the kiln</span>
+      </h2>
+      <div class="inspector">
+        <div class="canvas">
+          <div class="crop">
+            <div class="kiln" role="group" aria-label="Light Kiln controls">
+              <img src="media/inspector/kiln.webp" width="348" height="328" alt="Heliograph’s Light Kiln smelting raw copper into ingots">
+            </div>
+          </div>
+        </div>
+        <div class="readout">
+          <div class="action">
+            <h3 id="action">Smelt copper</h3>
+            <div class="arrows" hidden>
+              <button type="button" id="previous" aria-label="Previous kiln control">
+                <svg aria-hidden="true" viewBox="0 0 24 24"><path d="m14 6-6 6 6 6"/></svg>
+              </button>
+              <button type="button" id="next" aria-label="Next kiln control">
+                <svg aria-hidden="true" viewBox="0 0 24 24"><path d="m10 6 6 6-6 6"/></svg>
+              </button>
+            </div>
+          </div>
+          <div class="command"><code id="command">mcdev step 35</code></div>
+          <div class="comparison">
+            <figure>
+              <figcaption>Before <b id="from">7 ingots</b></figcaption>
+              <img id="before" src="media/inspector/smelt-before.webp" width="188" height="94" alt="23 raw copper and 7 ingots">
+            </figure>
+            <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 12h18m-7-7 7 7-7 7"/></svg>
+            <figure>
+              <figcaption>After <b id="to">8 ingots</b></figcaption>
+              <img id="after" src="media/inspector/smelt-after.webp" width="188" height="94" alt="22 raw copper and 8 ingots">
+            </figure>
+          </div>
+          <p id="result">The agent advances the game by exactly 35 ticks. The kiln smelts one more ingot.</p>
+          <div class="visually-hidden" role="status" id="announcement"></div>
+        </div>
+      </div>
+    </section>
 
-<section class="band deep" id="ticks"><div class="inner">
-  <h2>It can stop time and count</h2>
-  <p class="lead">The colour of the lens should set how fast the kiln works. To check, an agent pauses the server, runs exactly 20 ticks and reads the kiln again.</p>
-  <div class="pick" id="pick" role="group" aria-label="Lens colour"></div>
-  <div class="split">
-    <div class="shot"><img id="lens" src="media/lens-amber.webp" width="1596" height="871" alt="The chamber sending an amber beam to the kiln"></div>
-    <div>
-      <h4>Smelting progress after 20 ticks</h4>
-      <div class="bars" id="bars"></div>
-      <pre style="margin-top:30px" tabindex="0"><code>mcdev pause
-mcdev step 20
-mcdev state nbt 7 66 0
-mcdev resume</code></pre>
-    </div>
-  </div>
-</div></section>
+    <section id="start" aria-labelledby="start-title">
+      <div>
+        <h2 id="start-title">Get started</h2>
+        <p>Open your Fabric project and paste this into your agent’s chat. Describe the bug and what you expected to happen.</p>
+        <a href="https://github.com/Kxnar/mcdev/blob/main/GUIDE.md#build">Set it up yourself
+          <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M6 18 18 6M7 6h11v11"/></svg>
+        </a>
+      </div>
+      <div class="prompt">
+        <p id="prompt">Read https://github.com/<wbr>Kxnar/<wbr>mcdev/<wbr>blob/<wbr>main/<wbr>GUIDE.md and set up mcdev outside this project if needed. Launch this mod headlessly in a separate test world. Reproduce the bug, fix it, then rerun the same check. Show me the before and after screenshots and what you verified.</p>
+        <button id="copy" type="button" hidden>
+          <svg aria-hidden="true" viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M15 5V4a1 1 0 0 0-1-1H5a2 2 0 0 0-2 2v10a1 1 0 0 0 1 1h1"/></svg>
+          <span>Copy prompt</span>
+        </button>
+        <span id="copied" role="status"></span>
+      </div>
+    </section>
 
-<section class="band copper" id="world"><div class="inner">
-  <h2>One missing bar, seen and read</h2>
-  <p class="lead">The chamber only opens up once all 26 blocks are in place. The camera holds still without moving the player, and the block’s state says the same thing in words. Drag across the picture.</p>
-  <div class="cmp" id="cmp">
-    <img src="media/chamber-open.webp" width="1596" height="871" alt="A solid block of 25 frames and panes with one bar missing">
-    <img src="media/chamber-closed.webp" width="1596" height="871" alt="The finished chamber: an open brass cage with a glowing crystal and an amber beam">
-    <input id="split" type="range" min="0" max="100" value="50" aria-label="How much of the unfinished chamber to show">
-  </div>
-  <div class="states"><div><strong>One bar missing</strong><code id="open"></code></div><div><strong>Complete</strong><code id="closed"></code></div></div>
-</div></section>
-
-<section class="band"><div class="inner">
-  <h2>What an agent can do in the game</h2>
-  <p class="lead">Use the CLI or MCP to inspect the game, interact with it and capture the results.</p>
-  <div class="tools" id="tools"></div>
-</div></section>
-
-<section class="band deep" id="start"><div class="inner">
-  <h2>Start with a Fabric mod you trust</h2>
-  <div class="split">
-    <div class="steps">
-      <div><p>Build it once. You need Rust, and Java 25 as <code>JAVA_HOME</code>.</p><pre tabindex="0"><code>./build.sh
-export MCDEV_HOME="$PWD/dist" PATH="$PWD/dist/bin:$PATH"</code></pre></div>
-      <div><p>From your Fabric project, launch Minecraft headlessly.</p><pre tabindex="0"><code>MCDEV_HEADLESS=1 MCDEV_RENDER=demand ./gradlew -I "$MCDEV_HOME/dev.gradle" runClient</code></pre></div>
-      <div><p>From another shell in the same project, or from your agent:</p><pre tabindex="0"><code>mcdev wait ready
-mcdev setblock 0 65 2 minecraft:chest
-mcdev teleport 0.5 65 0.5
-mcdev interact 0 65 2
-mcdev tree
-mcdev shot > chest.png</code></pre></div>
-      <div><p>Using MCP? Run <code>mcdev mcp</code> from your agent host in the project. The agent can start and stop Minecraft itself with <code>mc_run</code>.</p></div>
-    </div>
-    <dl class="facts">
-      <div><dt>Nothing ends up in your mod</dt><dd>The helper mod is loaded only when you pass <code>-I</code>. Normal runs and the JAR you publish contain none of it.</dd></div>
-      <div><dt>It keeps to its own test world</dt><dd>Each run gets a private directory. It never opens your saves, does not sign in, and is reached through a local socket, not the network.</dd></div>
-      <div><dt>Use less CPU between checks</dt><dd>Set <code>MCDEV_RENDER=demand</code> before launching headlessly. The client draws once a second at rest and resumes full rendering for captures.</dd></div>
-      <div><dt>It also runs without a display</dt><dd>On Linux the whole client runs on a machine with no screen, pictures and input included. On Windows the window never shows. <code>runServer</code> works too.</dd></div>
-      <div><dt>What it has been tested on</dt><dd>Linux and Windows, with Minecraft 1.20.1, 1.21.1, 1.21.11, 26.2 and 26.4.1. Other versions are refused. Kotlin mods and Iris with a shader pack work too.</dd></div>
-      <div><dt>What needs a restart</dt><dd>Edited textures, models, language files, recipes, tags and Java method bodies load into the running game. With JetBrains’ Java, so do new methods, fields and mixins. New blocks and items need a restart.</dd></div>
-    </dl>
-  </div>
-</div></section>
-</main>
-
-<footer><div class="inner"><p>Everything pictured is Heliograph, the example mod in <code>showcase/</code>. The pictures and numbers come from <code>showcase/capture.sh</code>, and the film is one picture per game tick.</p><p>Not an official Minecraft product. Not approved by or associated with Mojang or Microsoft.</p></div></footer>
-
-<script src="media/captures.js"></script>
-<script>
-{
-  const $ = id => document.getElementById(id);
-  const make = (tag, text, props) => Object.assign(document.createElement(tag), text === undefined ? {} : { textContent: text }, props);
-
-  // The film plays by itself unless the viewer prefers less motion.
-  const film = $('film'), play = $('play');
-  film.onplay = film.onpause = () => play.textContent = film.paused ? 'Play' : 'Pause';
-  play.onclick = () => film.paused ? film.play() : film.pause();
-  if (!matchMedia('(prefers-reduced-motion: reduce)').matches) film.play().catch(() => {});
-
-  // The screen and its tree.
-  const tree = CAPTURES.tree, [width, height, left, top] = CAPTURES.crop;
-  const items = [
-    ...tree.parts.map(p => ({ name: 'part ' + p.id, kind: p.role, text: p.text, bounds: p.bounds })),
-    ...tree.slots.filter(s => s.item).map(s => ({ name: 'slot ' + s.id, kind: s.section, text: s.item.id + ' × ' + s.item.count, bounds: s.bounds })),
-  ];
-  const pairs = items.map((item, index) => {
-    const [x, y, w, h] = item.bounds.map(n => n * tree.gui_scale), box = make('button', undefined, { type: 'button', ariaLabel: item.text });
-    Object.assign(box.style, { left: (x - left) / width * 100 + '%', top: (y - top) / height * 100 + '%', width: w / width * 100 + '%', height: h / height * 100 + '%' });
-    const row = make('button', undefined, { type: 'button' });
-    row.append(make('b', item.name), make('i', item.kind), make('span', item.text));
-    for (const button of [box, row]) button.onclick = button.onmouseenter = button.onfocus = () => pick(index);
-    $('shot').append(box);
-    $('rows').append(row);
-    return [box, row];
-  });
-  const pick = chosen => {
-    pairs.forEach((pair, index) => pair.forEach(button => button.classList.toggle('on', index === chosen)));
-    $('run').textContent = `mcdev ${['button', 'input', 'result'].includes(items[chosen].kind) ? 'click' : 'hover'} ${items[chosen].name} --revision ${tree.revision}`;
-  };
-  pick(0);
-
-  // The lenses.
-  const colours = { amber: '#ffa62b', cyan: '#35d6e6', violet: '#b98cff' }, most = Math.max(...CAPTURES.lenses.map(l => l.progress));
-  const name = lens => lens[0].toUpperCase() + lens.slice(1);
-  const show = lens => {
-    $('lens').src = `media/lens-${lens}.webp`;
-    $('lens').alt = `The chamber sending ${/^[aeiou]/.test(lens) ? 'an' : 'a'} ${lens} beam to the kiln`;
-    for (const button of $('pick').children) button.ariaPressed = button.dataset.lens === lens;
-  };
-  for (const { lens, progress } of CAPTURES.lenses) {
-    const button = make('button', name(lens), { type: 'button', onclick: () => show(lens) });
-    button.dataset.lens = lens;
-    button.style.setProperty('--c', colours[lens]);
-    $('pick').append(button);
-    const bar = make('span', progress);
-    bar.style.cssText = `--c:${colours[lens]};width:${progress / most * 100}%`;
-    $('bars').append(make('div', name(lens)), bar);
-    new Image().src = `media/lens-${lens}.webp`;
-  }
-  show('amber');
-
-  // The chamber.
-  $('split').oninput = event => $('cmp').style.setProperty('--x', event.target.value + '%');
-  $('open').textContent = CAPTURES.open.state;
-  $('closed').textContent = CAPTURES.closed.state;
-
-  $('tools').append(...[
-    ['Look', 'The player, blocks, inventories, entities, recipes, tags, timings, sounds and recent events.', ['mcdev state block 0 65 2', 'mcdev state sounds', 'mcdev events --follow']],
-    ['Play', 'Real player input that respects reach: walk, dig, place, click, drag and type.', ['mcdev interact 0 65 2', 'mcdev goto 12 65 -4', 'mcdev click slot 3 --revision 7']],
-    ['Set up', 'Any Minecraft command, with shortcuts for the common ones, in a private world.', ['mcdev setblock 0 65 2 minecraft:chest', 'mcdev command "time set day"', 'mcdev save']],
-    ['Wait', 'For a screen, block, sound or event, or for a set number of ticks.', ['mcdev wait screen heliograph:kiln', 'mcdev step 20', 'mcdev tick rate 200 --for 400']],
-    ['Take pictures and film', 'The whole frame, the world or just the interface, from the player’s view or a separate camera.', ['mcdev shot --no-hud --out now.png', 'mcdev camera orbit 0 65 2', 'mcdev record out.mp4 --seconds 5 --fixed']],
-    ['Change things live', 'Apply an edited texture, recipe or Java method, or a value the mod exposes for tuning.', ['mcdev reload data example:recipe/lamp.json', 'mcdev reload java', 'mcdev tweak heliograph:beam.width 2']],
-    ['Find what is slow', 'Frame, GPU and tick times, and a trace of where they go, by entity and block entity type.', ['mcdev state performance', 'mcdev wait frames 300', 'mcdev trace start']],
-    ['Repeat a check', 'Commands and expectations in a file, and pictures compared with ones you kept.', ['mcdev test checks/*.mcdev', 'mcdev snapshot kiln', 'mcdev diff before.png after.png']],
-    ['Read the log', 'Warnings, stack traces and the newest crash report, also after the game is gone.', ['mcdev logs --level warn', 'mcdev logs --contains heliograph', 'mcdev logs --after CURSOR']],
-  ].map(([title, text, commands]) => {
-    const group = make('div');
-    group.append(make('h3', title), make('p', text), ...commands.map(command => make('code', command)));
-    return group;
-  }));
-}
-</script>
+    <section id="film" aria-labelledby="film-title">
+      <h2 id="film-title">Testing Heliograph</h2>
+      <p>We built <a href="https://github.com/Kxnar/mcdev/tree/main/showcase">Heliograph</a> to test mcdev. It’s a Fabric mod that smelts copper with light.</p>
+      <div class="films">
+        <figure>
+          <a class="play" href="media/loop.mp4" aria-label="Play Light to copper, 4 seconds">
+            <img loading="lazy" src="media/loop.webp" width="1596" height="870" alt="Mirrors direct sunlight through a lens to the kiln">
+            <span><svg aria-hidden="true" viewBox="0 0 24 24" stroke="none" fill="currentColor"><path d="M6 3v18l15-9Z"/></svg>0:04</span>
+          </a>
+          <figcaption><h3>Light to copper</h3>
+            <p>Three mirrors send light through a lens to power the kiln. We captured one frame per game tick with mcdev.</p>
+          </figcaption>
+        </figure>
+        <figure>
+          <a class="play" href="media/kiln.mp4" aria-label="Play Testing the kiln, 28 seconds">
+            <img loading="lazy" src="media/lenses.webp" width="1056" height="616" alt="Amber, cyan and violet lenses tested side by side in Heliograph">
+            <span><svg aria-hidden="true" viewBox="0 0 24 24" stroke="none" fill="currentColor"><path d="M6 3v18l15-9Z"/></svg>0:28</span>
+          </a>
+          <figcaption><h3>Testing the kiln</h3>
+            <p>The agent compares three lenses in 20-tick steps, then uses <code>mcdev tree</code> to find the redstone button and check that it switched on.</p>
+          </figcaption>
+        </figure>
+      </div>
+    </section>
+  </main>
+  <footer>
+    <a href="#top">mcdev</a>
+    <span>Not an official Minecraft product. Not approved by or associated with Mojang or Microsoft.</span>
+  </footer>
 </body>
 </html>
