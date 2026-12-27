@@ -1,5 +1,5 @@
 """Finds processes by a variable in their environment, on Linux and on Windows."""
-import os, signal, subprocess, sys
+import os, signal, struct, subprocess, sys
 
 WINDOWS = sys.platform == "win32"
 
@@ -93,6 +93,22 @@ def hold(file):
     else:
         import fcntl
         fcntl.lockf(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+
+def held(path):
+    """Whether another process locks this file. Looks without taking the lock, which could keep someone else from it."""
+    try:
+        with open(path, "r+b", 0) as file:
+            if WINDOWS:
+                file.read(1)
+                return False
+            import fcntl
+            found = fcntl.fcntl(file, fcntl.F_GETLK, struct.pack("hhqqi4x", fcntl.F_WRLCK, 0, 0, 0, 0))
+            return struct.unpack("hhqqi4x", found)[0] != fcntl.F_UNLCK
+    except FileNotFoundError:
+        return False
+    except PermissionError:
+        return True
 
 
 def find(name, value):

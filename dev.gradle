@@ -22,6 +22,7 @@ import java.nio.file.attribute.PosixFilePermissions
 import java.nio.file.attribute.UserPrincipal
 import java.nio.file.attribute.UserPrincipalNotFoundException
 import java.security.MessageDigest
+import java.util.concurrent.ConcurrentHashMap
 import java.util.zip.ZipFile
 
 import org.gradle.api.services.BuildService
@@ -75,9 +76,20 @@ abstract class Working implements BuildService<Working.Parameters>, AutoCloseabl
 		Property<String> getRun()
 	}
 
+	/**
+	 * Files that a service closed while their build goes on, by path. To write its configuration cache, Gradle closes
+	 * everything it configured with and starts anew for the tasks. The next service takes the file from here, still locked.
+	 */
+	private static final Map<String, FileChannel> HANDED_OVER = new ConcurrentHashMap<>()
+	/** How long one waits there. Only a build that ends in between leaves it that long. */
+	private static final long PATIENCE = 10_000
+
 	private FileChannel file
+	private volatile boolean tasksFollow
 
 	Working() {
+		file = HANDED_OVER.remove(parameters.run.get())
+		if (file != null) return
 		try {
 			PrepareRun.prepareDirectories(parameters.base.get(), parameters.run.get())
 			file = FileChannel.open(Path.of(parameters.run.get(), 'build.lock'), StandardOpenOption.CREATE, StandardOpenOption.WRITE)
@@ -89,17 +101,37 @@ abstract class Working implements BuildService<Working.Parameters>, AutoCloseabl
 		}
 	}
 
+	/** Our first task will run, in this service or in one after it. */
+	void expectTasks() {
+		tasksFollow = true
+	}
+
+	/** It runs in this one. */
+	void tasksBegan() {
+		tasksFollow = false
+	}
+
 	void close() {
-		file?.close()
+		if (file == null) return
+		if (!tasksFollow) {
+			file.close()
+			return
+		}
+		def (String run, FileChannel left) = [parameters.run.get(), file]
+		HANDED_OVER.put(run, left)
+		Thread.startDaemon('mcdev build.lock') {
+			Thread.sleep(PATIENCE)
+			if (HANDED_OVER.remove(run, left)) left.close()
+		}
 	}
 }
 
-/** Starts that again if Gradle took everything before the first task from its configuration cache. */
+/** Tells that service that the tasks have begun. Starts it if everything before them came from the configuration cache. */
 class AnnounceWork implements Action<Task>, Serializable {
 	Provider<Working> working
 
 	void execute(Task task) {
-		working.get()
+		working.get().tasksBegan()
 	}
 }
 
@@ -306,7 +338,11 @@ def working = { File base, File run ->
 if (gradle.parent == null) {
 	gradle.settingsEvaluated { settings ->
 		def (String name, File base, String root, File run) = runOf(settings.rootDir)
-		working(base, run).get()
+		def service = working(base, run)
+		service.get()
+		gradle.taskGraph.whenReady { graph ->
+			if (graph.allTasks.any { it.name == 'mcdevAnnounce' }) service.get().expectTasks()
+		}
 	}
 }
 

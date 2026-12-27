@@ -1,6 +1,7 @@
 #!/bin/bash
 # Takes every picture on the landing page from the running game, and the numbers beside them.
-# Needs a running client started with mcdev, mcdev on PATH, python3 and ffmpeg with libx264 and libwebp.
+# Needs a client running from `mcdev start --size 1596x871`, because parts are cut out by position. Also needs
+# mcdev on PATH, python3, and ffmpeg with libx264 and libwebp.
 set -eu
 here="$(cd "$(dirname "$0")" && pwd)"
 media="$here/../site/media"

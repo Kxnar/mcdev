@@ -75,6 +75,7 @@ With `server` it is `runServer`. The other options become `MCDEV_SIZE`, `MCDEV_T
 ```sh
 tests/lifecycle/fake.py   # who may start and stop what, with stand-ins for Gradle and Minecraft
 tests/lifecycle/real.py   # a real Minecraft from tests/fixture, with a screenshot
+tests/build_lock.py       # build.lock with a real Gradle, with and without its configuration cache, but no game
 ```
 
-Both talk to a real `mcdev mcp` over stdio, and to the command line. The second needs `MCDEV_HOME` and `JAVA_HOME`.
+The first two talk to a real `mcdev mcp` over stdio, and to the command line. The last two need `MCDEV_HOME` and `JAVA_HOME`.
