@@ -198,7 +198,7 @@ ASK = """
 import collections, json, subprocess, sys, time
 told, row, end = collections.Counter(), 0, time.monotonic() + 60
 while row < 20 and time.monotonic() < end:
-    done = subprocess.run([sys.argv[1], "setblock", "0", "65", "2", "stone"], capture_output=True)
+    done = subprocess.run([sys.argv[1], "state", "block", "0", "65", "2"], capture_output=True)
     code = "ok" if done.returncode == 0 else json.loads(done.stdout or done.stderr)["error"]["code"]
     told[code] += 1
     row = row + 1 if code == "crashed" else 0
@@ -215,7 +215,7 @@ def a_crash_after_a_reload_is_explained():
     try:
         with open(source, "w", encoding="utf-8", newline="") as file:
             file.write(before.replace(line, line + ' if (Fixture.counted > 0) throw new IllegalStateException("fixture crashes on purpose");'))
-        # Someone who goes on asking, also while the crashed server still saves its world.
+        # Read while the crashed server saves. Another write could block the setblock below.
         asking = subprocess.Popen([sys.executable, "-c", ASK, os.path.join(HOME, "bin/mcdev")], cwd=FIXTURE, env={**os.environ, **ENV, "MCDEV_RUN": "crash"}, stdout=subprocess.PIPE, text=True)
         subprocess.run([os.path.join(HOME, "bin/mcdev"), "reload", "java"], cwd=FIXTURE, env={**os.environ, **ENV, "MCDEV_RUN": "crash"}, capture_output=True)
         time.sleep(1)
