@@ -480,16 +480,16 @@ def edited(path, *changes):
     """Changes a fixture source for the length of a with block."""
     class Edit:
         def __enter__(self):
-            self.before = open(path, encoding="utf-8").read()
+            self.before = open(path, encoding="utf-8", newline="").read()
             after = self.before
             for old, new in zip(changes[::2], changes[1::2]):
                 assert old in after, (path, old)
                 after = after.replace(old, new)
-            with open(path, "w", encoding="utf-8") as f:
+            with open(path, "w", encoding="utf-8", newline="") as f:
                 f.write(after)
 
         def __exit__(self, *_):
-            with open(path, "w", encoding="utf-8") as f:
+            with open(path, "w", encoding="utf-8", newline="") as f:
                 f.write(self.before)
     return Edit()
 
@@ -931,7 +931,8 @@ def seeded_frames():
     for x in (-1, 1):
         mc("setblock", x, 65, 3, "minecraft:campfire")
     mc("command", "time set midnight")  # No clouds to speak of.
-    mc("wait", "frames", 90)  # The sky fades there.
+    time.sleep(3)  # The sky fades there, and 90 frames can be less than a second.
+    mc("wait", "frames", 90)
     films = []
     for seed in (5, 5, 6):
         done = mc("capture", "--frames", 30, "--fixed", "--fps", 20, "--stage", "world", "--seed", seed, timeout=60)
@@ -1060,21 +1061,21 @@ abstract class ServerPlayerMixin {
     names = '["MinecraftServerMixin", "ServerPlayerMixin"]'
     try:
         # One that does not fit is refused, and the game goes on without it.
-        with open(mixin, "w") as f:
+        with open(mixin, "w", encoding="utf-8", newline="") as f:
             f.write(code.replace("METHOD", "noSuchMethod"))
         with edited(listed, '["MinecraftServerMixin"]', names):
             refused("invalid_mixin", "reload", "java")
         now = value("counted")
         time.sleep(0.2)
         assert value("counted") > now, "the other mixin stopped"
-        with open(mixin, "w") as f:
+        with open(mixin, "w", encoding="utf-8", newline="") as f:
             f.write(code.replace("METHOD", "tick"))
         assert "not listed" in mc("reload", "java")["not_applied"][0]
         with edited(listed, '["MinecraftServerMixin"]', names):
             equal(mc("reload", "java")["new_mixins"], ["fixture.mixin.ServerPlayerMixin"])
             time.sleep(0.2)
             assert value("counted") < 0, value("counted")
-            with open(mixin, "w") as f:
+            with open(mixin, "w", encoding="utf-8", newline="") as f:
                 f.write(code.replace("METHOD", "tick").replace("-1000000", "-2000000"))
             equal(mc("reload", "java")["replaced"], ["fixture.mixin.ServerPlayerMixin"])
             time.sleep(0.2)
@@ -1099,7 +1100,7 @@ public interface TicksAccessor {
 """
     names = '["MinecraftServerMixin", "TicksAccessor"]'
     try:
-        with open(accessor, "w") as f:
+        with open(accessor, "w", encoding="utf-8", newline="") as f:
             f.write(code.replace("TARGET", "Entity"))
         with edited(listed, '["MinecraftServerMixin"]', names):
             with edited(server, "Fixture.counted += 1", "Fixture.counted = -((TicksAccessor) ((MinecraftServer) (Object) this).getPlayerList().getPlayers().get(0)).fixture$ticks()"):
@@ -1112,7 +1113,7 @@ public interface TicksAccessor {
         time.sleep(0.2)
         assert value("counted") > now, "the mixin was not put back"
         # The field is in Entity, so this does not fit.
-        with open(accessor, "w") as f:
+        with open(accessor, "w", encoding="utf-8", newline="") as f:
             f.write(code.replace("TARGET", "LivingEntity"))
         with edited(listed, '["MinecraftServerMixin"]', names):
             refused("invalid_mixin", "reload", "java")
@@ -1129,7 +1130,7 @@ public interface TicksAccessor {
 def scenarios():
     fresh()
     path = os.path.join(TMP, "good.mcdev")
-    with open(path, "w") as f:
+    with open(path, "w", encoding="utf-8", newline="") as f:
         f.write("""# opens a chest
 teleport 0.5 65 0.5
 setblock 0 65 2 minecraft:chest
@@ -1153,7 +1154,7 @@ try state recipe fixture:none
     # What try let pass is not lost.
     equal([(i["line"], i["error"]["code"]) for i in result["ignored"]], [(17, "not_found")])
     bad = os.path.join(TMP, "bad.mcdev")
-    with open(bad, "w") as f:
+    with open(bad, "w", encoding="utf-8", newline="") as f:
         f.write("state player\nexpect game_mode == adventure\n")
     done = subprocess.run([MCDEV, "test", bad], cwd=FIXTURE, capture_output=True)
     failure = json.loads(done.stdout)["failure"]
@@ -1167,7 +1168,7 @@ def batches():
     steps = ["interact 0 65 2", "wait screen minecraft:generic_9x3", "tree", "expect slots.0.id == 0", "click slot 0 --revision {revision}", "close", "state recipe fixture:none", "state"]
 
     def lines(*args, **more):
-        done = subprocess.run([MCDEV, "batch", *args], cwd=FIXTURE, capture_output=True, text=True, **more)
+        done = subprocess.run([MCDEV, "batch", *args], cwd=FIXTURE, capture_output=True, encoding="utf-8", **more)
         return done.returncode, [json.loads(line) for line in done.stdout.splitlines()]
 
     code, out = lines(*steps)

@@ -221,7 +221,16 @@ public final class Probe implements ClientModInitializer {
 		try {
 			Path next = this.report.resolveSibling(this.report.getFileName() + ".new");
 			Files.writeString(next, json);
-			Files.move(next, this.report, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+			for (int tries = 1;; tries++) {
+				try {
+					Files.move(next, this.report, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+					return;
+				} catch (java.nio.file.AccessDeniedException e) {
+					// Windows refuses while the script reads the last one.
+					if (tries == 50) throw e;
+					java.util.concurrent.locks.LockSupport.parkNanos(20_000_000);
+				}
+			}
 		} catch (java.io.IOException e) {
 			throw new java.io.UncheckedIOException(e);
 		}

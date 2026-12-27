@@ -32,7 +32,9 @@ fn scan(dir: &Path, found: &mut HashMap<PathBuf, SystemTime>) {
 /// `assets/example/lang/en_us.json` is the client file example:lang/en_us.json. A mod can also bundle whole packs
 /// under `resourcepacks/`, whose names may have slashes.
 fn resource(relative: &Path) -> Option<(ReloadAction, Option<String>, String)> {
-    let mut path = relative.to_str()?;
+    // Windows separates directories in another way than Minecraft.
+    let whole = relative.iter().map(|part| part.to_str()).collect::<Option<Vec<_>>>()?.join("/");
+    let mut path = whole.as_str();
     let mut pack = None;
     if let Some(rest) = path.strip_prefix("resourcepacks/") {
         let end = ["/assets/", "/data/"].iter().filter_map(|kind| rest.find(kind)).min()?;

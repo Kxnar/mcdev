@@ -2,21 +2,42 @@
 """Stands in for a project's Gradle wrapper. The file `mode` beside it says how the launch goes."""
 import hashlib, json, os, signal, subprocess, sys, time
 
+helpers = os.path.dirname(os.environ["FAKE_GAME"])
+sys.path.insert(0, helpers)
+from processes import hold
+
 root = os.path.dirname(os.path.realpath(__file__))
 with open(os.path.join(root, "started"), "a") as log:
     keys = ("MCDEV_RUN", "MCDEV_HEADLESS", "MCDEV_HIDDEN", "DISPLAY", "WAYLAND_DISPLAY", "MCDEV_SIZE", "MCDEV_TERRAIN", "MCDEV_FRESH")
     log.write(json.dumps({"args": sys.argv[1:], "cwd": os.getcwd(), "env": {k: os.environ[k] for k in keys if k in os.environ}}) + "\n")
 mode = open(os.path.join(root, "mode")).read()
+name = os.environ["MCDEV_RUN"]
+digest = hashlib.sha256(f"{root}\0{name}".encode()).hexdigest()[:12]
+run = os.path.join(os.environ["MCDEV_DIR"], "runs", f"{name}-{digest}")
+# What dev.gradle does. Nobody else can have it here.
+building = open(os.path.join(run, "build.lock"), "w")
+hold(building)
 print("> Task :compileJava", flush=True)
 if mode == "fail":
     print("error: ';' expected\nBUILD FAILED", file=sys.stderr)
     sys.exit(1)
 if mode == "slow":
     time.sleep(600)
-name = os.environ["MCDEV_RUN"]
-digest = hashlib.sha256(f"{root}\0{name}".encode()).hexdigest()[:12]
-run = os.path.join(os.environ["MCDEV_DIR"], "runs", f"{name}-{digest}")
+if mode == "late":
+    time.sleep(6)
 # Like Gradle's daemon, the game is in a session of its own.
-game = subprocess.Popen([sys.executable, os.path.join(os.path.dirname(os.environ["FAKE_GAME"]), "fake_game.py"), run, mode], start_new_session=True)
-signal.signal(signal.SIGTERM, lambda *_: (game.terminate(), sys.exit(143)))
-sys.exit(game.wait())
+game = subprocess.Popen([sys.executable, os.path.join(helpers, "fake_game.py"), run, mode], start_new_session=True)
+
+
+def end(*_):
+    # Windows has nothing that a game could ignore, so a hung one is left to mcdev.
+    if sys.platform != "win32" or mode != "hung":
+        game.terminate()
+    sys.exit(143)
+
+
+# Windows has Ctrl+C where others have this signal.
+signal.signal(signal.SIGINT if sys.platform == "win32" else signal.SIGTERM, end)
+while game.poll() is None:
+    time.sleep(0.05)
+sys.exit(game.returncode)

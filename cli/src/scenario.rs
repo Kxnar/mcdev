@@ -9,8 +9,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-/// Splits a line like a shell does, without anything a shell would expand. A backslash takes the next character as it
-/// is, but between double quotes only a quote or another backslash, and between single quotes nothing.
+/// Splits a line like a shell does, without anything a shell would expand. A backslash takes a space, quote, # or
+/// another backslash after it as it is, between double quotes only a quote or backslash, and between single quotes
+/// nothing. Before anything else it stays, as in the paths of Windows.
 fn words(line: &str) -> Result<Vec<String>, Error> {
     let mut out = vec![];
     let mut word: Option<String> = None;
@@ -19,7 +20,11 @@ fn words(line: &str) -> Result<Vec<String>, Error> {
     while let Some(c) = chars.next() {
         match (quote, c) {
             (Some('"'), '\\') if chars.peek().is_some_and(|next| ['"', '\\'].contains(next)) => word.get_or_insert_default().extend(chars.next()),
-            (None, '\\') => word.get_or_insert_default().push(chars.next().ok_or_else(|| usage("nothing follows the last backslash"))?),
+            (None, '\\') => match chars.peek() {
+                None => return Err(usage("nothing follows the last backslash")),
+                Some(next) if next.is_whitespace() || ['"', '\'', '#', '\\'].contains(next) => word.get_or_insert_default().extend(chars.next()),
+                Some(_) => word.get_or_insert_default().push(c),
+            },
             (Some(q), _) if c == q => quote = None,
             (Some(_), _) => word.get_or_insert_default().push(c),
             (None, '"' | '\'') => {
@@ -237,6 +242,8 @@ pub fn test(run: &Run, files: &[PathBuf], fresh: bool, cancel: &Cancel, mut repo
     let mut failures = 0;
     for file in files {
         let text = fs::read_to_string(file).map_err(|e| usage(format!("{}: {e}", file.display())))?;
+        // Some editors on Windows put this mark first.
+        let text = text.trim_start_matches('\u{feff}');
         let since = logs::read(run, &request::State { limit: Some(0), ..Default::default() }).ok().and_then(|l| l["cursor"].as_str().map(String::from));
         let begun = Instant::now();
         let mut memory = Memory::default();
@@ -288,6 +295,7 @@ mod tests {
         assert_eq!(words(r#"command "tellraw @s {\"text\":\"a \\\\ b\"}""#).unwrap(), ["command", r#"tellraw @s {"text":"a \\ b"}"#]);
         assert_eq!(words(r#"type "C:\dir" 'a\"b' two\ words \#1"#).unwrap(), ["type", r"C:\dir", r#"a\"b"#, "two words", "#1"]);
         assert!(words(r"type \").is_err());
+        assert_eq!(words(r"shot --out C:\dir\new\a.png").unwrap(), ["shot", "--out", r"C:\dir\new\a.png"]);
     }
 
     #[test]

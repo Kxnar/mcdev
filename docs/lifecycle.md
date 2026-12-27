@@ -11,7 +11,7 @@ mc_screenshot {}
 mc_run        {"action": "stop"}                     saves the world and ends the game
 ```
 
-The client always runs [without a display](../GUIDE.md#without-a-display), so this needs Linux. No window opens and nothing is heard.
+The client always runs [without a display](../GUIDE.md#without-a-display), or on [Windows](../GUIDE.md#on-windows) with a window that never shows. Nothing is heard.
 
 ## Actions
 
@@ -55,6 +55,8 @@ Always this, in the project's root:
 MCDEV_HEADLESS=1 ./gradlew --no-daemon --no-configuration-cache --console=plain -I "$MCDEV_HOME/dev.gradle" runClient
 ```
 
+On Windows it is `gradlew.bat`, so the project needs that part of the Gradle wrapper.
+
 With `server` it is `runServer`. The other options become `MCDEV_SIZE`, `MCDEV_TERRAIN` and `MCDEV_FRESH`, which `dev.gradle` checks again. A request cannot add tasks, arguments, JVM options or environment variables, and unknown fields are refused. It does run the project's own build, so use it only on projects you trust.
 
 `MCDEV_HOME` and `JAVA_HOME` come from the MCP server's environment. Set them in the host's configuration if needed. Without `MCDEV_HOME`, the directory above the executable's `bin/` is used. If a project has several modules with `runClient`, Gradle would start them all, and only the first gets the run.
@@ -63,8 +65,9 @@ With `server` it is `runServer`. The other options become `MCDEV_SIZE`, `MCDEV_T
 
 - A run has one game. `start` answers `already_running` if anyone else has it.
 - `stop` answers `not_owner` for a game that this server did not start. `mc_world` `{"action": "stop"}` stops any game, so use that only if the user wants it.
-- When the server ends, the games it started are saved and stopped, also if the host killed it. A small worker process per launch sees to that. It is in a session of its own and notices when the server is gone.
+- When the server ends, the games it started are saved and stopped, also if the host killed it. A small worker process per launch sees to that. It is in a session of its own and notices when the server is gone. On Windows it leaves the server's process tree, which `taskkill /T` ends, and keeps Gradle and the game in a job object that ends with it.
 - Games started from a shell or by another server go on running.
+- While Gradle works for a run, it holds a lock on `build.lock` in the run's directory. That is how `mcdev wait ready` and `status` notice a `./gradlew` that was started by hand. On Windows they notice it only once Gradle has read `dev.gradle`, so a failure is reported after 5 seconds there.
 - A new server does not take over a game from an earlier one, because that game is already ending. Wait until `status` says `not_running`, then start it again. Its world is still there.
 
 ## Tests

@@ -1,6 +1,6 @@
 ![mcdev — Simple, lightweight tooling for agent-driven Minecraft mod development](site/media/mcdev.svg)
 
-This is meant to be a simple and lightweight alternative to HeadlessMc and HeadlessMc MCP for Fabric mod development on Linux. The CLI gives agents access to a real Minecraft client so **they** can actually test, develop, and debug your mod.
+This is meant to be a simple and lightweight alternative to HeadlessMc and HeadlessMc MCP for Fabric mod development on Linux and [Windows](GUIDE.md#on-windows). The CLI gives agents access to a real Minecraft client so **they** can actually test, develop, and debug your mod.
 
 It is simplistic and minimal by design. My philosophy is that as agents get better, they'll need less and less steering to be competent (in fact, they already are competent). By giving them a simple set of primitive CLI commands, they perform at their best.
 
@@ -9,18 +9,18 @@ We also have a [rendering on demand](docs/render.md) option to save CPU usage wh
 
 [Agent setup prompt](GUIDE.md#give-this-to-your-agent) · [MCP tools](GUIDE.md#mcp) · [Example mod](showcase/)
 
-[![A beam passes through a lens and powers a kiln in Heliograph. Click to watch the recording.](site/media/loop.webp)](site/media/loop.mp4)
+[![A beam passes through a lens and powers a kiln in Heliograph. Click to watch the recording.](site/media/loop.webp)](https://kxnar.github.io/mcdev/#film)
 
-*Captured in [Heliograph](showcase/), the Fabric mod we built to test mcdev. [Watch the clip ↗](site/media/loop.mp4)*
+*Captured in [Heliograph](showcase/), the Fabric mod we built to test mcdev. [Watch the clip ↗](https://kxnar.github.io/mcdev/#film)*
 
 ## Agent's "View"
 
-[![A display of mcdev's capabilities when used by an agent.](site/media/kiln.gif)](site/media/kiln.mp4)
+[![A display of mcdev's capabilities when used by an agent.](site/media/kiln.gif)](https://kxnar.github.io/mcdev/#screen)
 
 The right panel shows the JSON that `mcdev tree` returns for each highlighted element.
 When the agent clicks `heliograph:kiln.mode.powered` by name, the button’s `value` changes from `0` to `1`.
 
-[Watch in full resolution](site/media/kiln.mp4) · [How Heliograph exposes custom controls](GUIDE.md#naming-what-a-screen-draws-itself)
+[Try the screen inspector](https://kxnar.github.io/mcdev/#screen) · [Watch in full resolution](https://kxnar.github.io/mcdev/media/kiln.mp4) · [How Heliograph exposes custom controls](GUIDE.md#naming-what-a-screen-draws-itself)
 
 ## From bug report to regression test
 

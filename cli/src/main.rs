@@ -6,6 +6,7 @@ mod lifecycle;
 mod link;
 mod logs;
 mod mcp;
+mod os;
 mod request;
 mod run;
 mod scenario;
@@ -28,6 +29,7 @@ From the checkout, start a game without a window or sound and wait for it:
   mcdev start
   mcdev wait ready
 To watch it, use mcdev start --window, or ./gradlew -I \"$MCDEV_HOME/dev.gradle\" runClient
+In PowerShell: .\\gradlew.bat -I \"$env:MCDEV_HOME\\dev.gradle\" runClient
 
 Then:
   mcdev setblock 0 65 2 minecraft:chest
@@ -35,7 +37,7 @@ Then:
   mcdev interact 0 65 2
   mcdev wait screen minecraft:generic_9x3
   mcdev tree
-  mcdev shot > chest.png
+  mcdev shot --out chest.png
   mcdev stop
 
 Input says under `changed` what it did. Also worth knowing:
@@ -1389,6 +1391,7 @@ fn misused(error: &clap::Error) -> Error {
 
 fn main() -> ExitCode {
     use clap::error::ErrorKind::{DisplayHelp, DisplayHelpOnMissingArgumentOrSubcommand, DisplayVersion};
+    os::prepare();
     let parsed = allow_negative(Cli::command()).try_get_matches().and_then(|m| Cli::from_arg_matches(&m));
     let cli = match parsed {
         Ok(cli) => cli,

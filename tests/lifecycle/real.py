@@ -8,6 +8,7 @@ Each check starts up to four games, one after the other. Names select checks.
 import json, os, shutil, struct, subprocess, sys, tempfile, time, zlib
 
 from mcp import HERE, Server
+from processes import WINDOWS, find, kill
 
 FIXTURE = os.environ.get("FIXTURE", os.path.join(HERE, "../fixture"))
 HOME = os.path.abspath(os.environ["MCDEV_HOME"])
@@ -18,22 +19,13 @@ PLACE = [2, 65, 2]
 
 def processes():
     """Gradle, its daemon, the worker and the game, but not the MCP server."""
-    found = {}
-    for pid in filter(str.isdigit, os.listdir("/proc")):
-        try:
-            if f"MCDEV_DIR={BASE}".encode() in open(f"/proc/{pid}/environ", "rb").read().split(b"\0"):
-                command = open(f"/proc/{pid}/cmdline", "rb").read().split(b"\0")
-                if b"mcp" not in command and command != [b""] and int(pid) != os.getpid():
-                    found[int(pid)] = command[-4:]
-        except OSError:
-            pass
-    return found
+    return find("MCDEV_DIR", BASE)
 
 
 def gone(seconds=90):
     end = time.monotonic() + seconds
     while left := processes():
-        assert time.monotonic() < end, left
+        assert time.monotonic() < end, {pid: command[-4:] for pid, (_, command) in left.items()}
         time.sleep(0.2)
 
 
@@ -87,7 +79,7 @@ def start_look_and_stop():
     width, height, different = colours(png)
     print(f"      screenshot {width}x{height}, {different} colours", flush=True)
     assert width > 300 and height > 200 and different > 50
-    displays = [k for p in processes() for k in open(f"/proc/{p}/environ", "rb").read().split(b"\0") if k.startswith((b"DISPLAY=", b"WAYLAND_DISPLAY=")) and b"KnotClient" in open(f"/proc/{p}/cmdline", "rb").read()]
+    displays = [k for environment, command in processes().values() for k in environment if k.startswith(("DISPLAY=", "WAYLAND_DISPLAY=")) and "KnotClient" in " ".join(command)]
     assert not displays, displays
     begun = time.monotonic()
     ended = server.call("mc_run", action="stop")
@@ -111,7 +103,7 @@ def killing_the_server_saves_the_world():
 
 
 def a_game_from_a_shell_survives():
-    command = [os.path.join(FIXTURE, "gradlew"), "--no-daemon", "-I", os.path.join(HOME, "dev.gradle"), "runClient"]
+    command = [os.path.join(FIXTURE, "gradlew.bat" if WINDOWS else "gradlew"), "--no-daemon", "-I", os.path.join(HOME, "dev.gradle"), "runClient"]
     with open(os.path.join(BASE, "shell.log"), "w") as log:
         shell = subprocess.Popen(command, cwd=FIXTURE, env={**os.environ, **ENV, "MCDEV_RUN": "shell", "MCDEV_HEADLESS": "1"}, stdin=subprocess.DEVNULL, stdout=log, stderr=log)
     server = Server(FIXTURE, **ENV)
@@ -147,7 +139,7 @@ def a_broken_mod_is_named_and_leaves_no_trap():
         server.call("mc_run", action="start", name="broken")
         why_not_ready(server)
         # The CLI says the same.
-        said = subprocess.run([os.path.join(HOME, "bin/mcdev"), "wait", "ready", "--timeout", "30s"], cwd=FIXTURE, env={**os.environ, **ENV, "MCDEV_RUN": "broken"}, capture_output=True, text=True)
+        said = subprocess.run([os.path.join(HOME, "bin/mcdev"), "wait", "ready", "--timeout", "30s"], cwd=FIXTURE, env={**os.environ, **ENV, "MCDEV_RUN": "broken"}, capture_output=True, encoding="utf-8")
         assert said.returncode == 1 and "world_failed" in said.stderr and "fixture breaks on purpose" in said.stderr, said
         server.call("mc_run", action="stop")
         server.disconnect()
@@ -174,7 +166,7 @@ def a_broken_mod_is_named_and_leaves_no_trap():
 
 
 def cli(run, *args, code=0):
-    done = subprocess.run([os.path.join(HOME, "bin/mcdev"), *map(str, args)], cwd=FIXTURE, env={**os.environ, **ENV, "MCDEV_RUN": run}, capture_output=True, text=True)
+    done = subprocess.run([os.path.join(HOME, "bin/mcdev"), *map(str, args)], cwd=FIXTURE, env={**os.environ, **ENV, "MCDEV_RUN": run}, capture_output=True, encoding="utf-8")
     assert done.returncode == code, (args, done.stdout[-3000:], done.stderr[-3000:])
     return json.loads(done.stderr)["error"] if code else json.loads(done.stdout)
 
@@ -204,11 +196,11 @@ def the_command_line_chooses_the_world():
 def a_crash_after_a_reload_is_explained():
     cli("crash", "start", "--wait", "--timeout", "15m")
     source = os.path.join(FIXTURE, "src/main/java/fixture/mixin/MinecraftServerMixin.java")
-    before = open(source).read()
+    before = open(source, encoding="utf-8", newline="").read()
     line = "Fixture.counted += 1;"
     assert line in before
     try:
-        with open(source, "w") as file:
+        with open(source, "w", encoding="utf-8", newline="") as file:
             file.write(before.replace(line, line + ' if (Fixture.counted > 0) throw new IllegalStateException("fixture crashes on purpose");'))
         subprocess.run([os.path.join(HOME, "bin/mcdev"), "reload", "java"], cwd=FIXTURE, env={**os.environ, **ENV, "MCDEV_RUN": "crash"}, capture_output=True)
         time.sleep(1)
@@ -218,7 +210,7 @@ def a_crash_after_a_reload_is_explained():
         gone()
         assert cli("crash", "state", code=1)["code"] == "crashed"
     finally:
-        with open(source, "w") as file:
+        with open(source, "w", encoding="utf-8", newline="") as file:
             file.write(before)
     assert cli("crash", "start", "--wait", "--timeout", "15m")["ready"]["client"]["ready"]
     cli("crash", "stop")
@@ -245,7 +237,7 @@ try:
             print("ok    " + body.__name__, flush=True)
 finally:
     for pid in processes():
-        os.kill(pid, 15)
+        kill(pid)
     if os.environ.get("KEEP") or "MCDEV_DIR" in os.environ:
         print("      kept " + BASE)
     else:

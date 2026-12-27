@@ -11,14 +11,14 @@ import dev.mcdev.World;
 import net.minecraft.client.Minecraft;
 
 /**
- * Leaves out frames nobody looks at, in a headless run that asks for it. The game loop, ticks, packets,
+ * Leaves out frames nobody looks at, in a headless run that asks for it. On Windows that is one with a hidden window. The game loop, ticks, packets,
  * light and the camera go on as always. Anything that needs frames gets ordinary ones for as long as it
  * runs, after the terrain that changed meanwhile was built.
  */
 public final class RenderOnDemand {
 	private static final String ASKED = System.getProperty("mcdev.render", "");
 	/** Off for good if the game turns out not to work this way. */
-	private static volatile boolean enabled = Bridge.ACTIVE && ClientBridge.HEADLESS && ASKED.equals("demand");
+	private static volatile boolean enabled = Bridge.ACTIVE && (ClientBridge.HEADLESS || ClientBridge.HIDDEN && Bridge.WINDOWS) && ASKED.equals("demand");
 
 	/** One frame a second bounds what the game and mods put off until the next one. */
 	private static final long LONGEST_GAP = 1_000_000_000L;

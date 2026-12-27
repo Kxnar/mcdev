@@ -6,8 +6,15 @@
 HeadlessMc installs and launches the game. See docs/release.md.
 Prints one JSON object. Exits with 0 if the JAR passed, 1 if it did not, 2 if it could not be tried.
 """
-import argparse, contextlib, fcntl, hashlib, json, os, re, secrets, shutil, signal, subprocess, sys, tempfile, threading, time, urllib.request, zipfile
+import argparse, contextlib, hashlib, json, os, re, secrets, shutil, signal, subprocess, sys, tempfile, threading, time, urllib.request, zipfile
 from pathlib import Path
+
+WINDOWS = sys.platform == "win32"
+if WINDOWS:
+    import ctypes, msvcrt
+    from ctypes import wintypes
+else:
+    import fcntl
 
 HMC_VERSION = "3.0.0-RC9"
 HMC_SHA256 = "a343a7c51e48c566a5cd408bd0012ddf091ea105ecc31daff00af600d3a7218a"
@@ -89,15 +96,20 @@ def fetch(url, path, expected=None):
 
 # Where to run it.
 
+def program(home, name):
+    """The start of a command that runs a program of a JDK."""
+    return [str(Path(home, "bin", name))]
+
+
 def java_major(home):
-    java = Path(home, "bin", "java")
+    java = program(home, "java")
     try:
-        text = subprocess.run([java, "-version"], capture_output=True, text=True, timeout=30).stderr
+        text = subprocess.run([*java, "-version"], capture_output=True, text=True, timeout=30).stderr
     except OSError as e:
         raise Unusable(f"{home} is not a Java home: {e}") from None
     found = re.search(r'version "(?:1\.)?(\d+)', text)
     if not found:
-        raise Unusable(f"cannot tell the version of {java}")
+        raise Unusable(f"cannot tell the version of {java[-1]}")
     return int(found[1])
 
 
@@ -107,19 +119,40 @@ def environment(run):
     env = {"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8", "HOME": str(home), "TMPDIR": str(run / "tmp"), "ALSOFT_DRIVERS": "null"}
     for name in ("config", "data", "state", "cache"):
         env[f"XDG_{name.upper()}_HOME"] = str(home / name)
+    if WINDOWS:
+        # Programs do not start without the first few.
+        env.update({name: os.environ[name] for name in ("SystemRoot", "SystemDrive", "ComSpec", "PATHEXT") if name in os.environ})
+        env.update(PATH=str(Path(os.environ["SystemRoot"], "System32")), USERPROFILE=str(home), APPDATA=str(home / "config"), LOCALAPPDATA=str(home / "data"),
+                   TEMP=str(run / "tmp"), TMP=str(run / "tmp"))
     return env
+
+
+def take(file):
+    """Locks a file until it is closed. False if someone else has it."""
+    try:
+        if WINDOWS:
+            msvcrt.locking(file.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        return False
+    return True
 
 
 @contextlib.contextmanager
 def locked(cache):
     cache.mkdir(parents=True, exist_ok=True)
     with open(cache / "lock", "w") as file:
-        try:
-            fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
+        if not take(file):
             say("waiting for another release smoke test to finish")
-            fcntl.flock(file, fcntl.LOCK_EX)
+            while not take(file):
+                time.sleep(0.5)
         yield
+
+
+def slashed(value):
+    """HeadlessMc takes a backslash for the start of an escape. Java on Windows is fine with slashes."""
+    return value.as_posix() if isinstance(value, Path) else value
 
 
 class Game:
@@ -136,24 +169,54 @@ class Game:
             "hmc.files.location": cache / "headlessmc",
             "hmc.files.mc": cache / "minecraft",
             "hmc.files.game": run / "game",
-            "hmc.java.versions": ",".join(javas),
+            "hmc.java.versions": ",".join(Path(home).as_posix() for home in javas),
             "hmc.java.download": "false",
             "hmc.updater.enabled": "false",
             "hmc.jline.enabled": "false",
             "hmc.assets.dummy": "true",
         }
-        self.command = [f"{self.java}/bin/java", *(f"-D{key}={value}" for key, value in settings.items()), "-jar", str(hmc),
+        self.command = [*program(self.java, "java"), *(f"-D{key}={slashed(value)}" for key, value in settings.items()), "-jar", str(hmc),
                         # Stands in for the graphics library. The default patcher cannot start 26.4.1, this one can.
                         "launch", "--offline", "--headless", "--patchers", "lwjgl-pre"]
 
     def start(self, version, log, *more):
-        # Its own process group, so that the game goes with the launcher.
+        # Its own process group, or on Windows a job, so that the game goes with the launcher.
         with open(log, "ab") as out:
-            return subprocess.Popen([*self.command, *more, "fabric", *version], cwd=self.run, env=environment(self.run),
-                                    stdin=subprocess.DEVNULL, stdout=out, stderr=out, start_new_session=True)
+            process = subprocess.Popen([*self.command, *more, "fabric", *version], cwd=self.run, env=environment(self.run),
+                                       stdin=subprocess.DEVNULL, stdout=out, stderr=out, start_new_session=True)
+        if WINDOWS:
+            process.job = Job(process)
+        return process
+
+
+class Job:
+    """A process on Windows and everything it starts. They also end if this script does, in whatever way."""
+
+    def __init__(self, process):
+        self.kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        self.kernel.CreateJobObjectW.restype = wintypes.HANDLE
+        self.kernel.SetInformationJobObject.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD]
+        self.kernel.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
+        self.kernel.TerminateJobObject.argtypes = [wintypes.HANDLE, wintypes.UINT]
+        self.handle = self.kernel.CreateJobObjectW(None, None)
+        # JOBOBJECT_EXTENDED_LIMIT_INFORMATION with nothing but JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE.
+        limits = (ctypes.c_uint32 * (36 if ctypes.sizeof(ctypes.c_void_p) == 8 else 28))()
+        limits[4] = 0x2000
+        if not self.kernel.SetInformationJobObject(self.handle, 9, limits, ctypes.sizeof(limits)) or not self.kernel.AssignProcessToJobObject(self.handle, int(process._handle)):
+            # One that has ended already cannot join.
+            if process.poll() is None:
+                process.kill()
+                raise Unusable(f"cannot keep the game's processes together: {ctypes.WinError(ctypes.get_last_error())}")
+
+    def end(self):
+        self.kernel.TerminateJobObject(self.handle, 1)
 
 
 def stop(process):
+    if WINDOWS:
+        process.job.end()
+        process.wait(10)
+        return
     for sent in (signal.SIGTERM, signal.SIGKILL):
         with contextlib.suppress(ProcessLookupError):
             os.killpg(process.pid, sent)
@@ -170,7 +233,7 @@ def stop(process):
 def build_probe(java, loader, run):
     classes = run / "probe"
     classes.mkdir()
-    done = subprocess.run([f"{java}/bin/javac", "--release", "17", "-cp", str(loader), "-d", str(classes), str(PROBE / "Probe.java")],
+    done = subprocess.run([*program(java, "javac"), "--release", "17", "-cp", str(loader), "-d", str(classes), str(PROBE / "Probe.java")],
                           capture_output=True, text=True)
     if done.returncode:
         raise Unusable(f"cannot compile the probe:\n{done.stderr}")
@@ -276,7 +339,7 @@ def smoke(options, run, result):
     report_path = run / "report.json"
     properties = {"user.home": run / "home", "java.io.tmpdir": run / "tmp", "java.awt.headless": "true",
                   "mcdev.release.report": report_path, "mcdev.release.nonce": nonce, "mcdev.release.target": mod[0]}
-    jvm = " ".join([f"-Xmx{options.memory}", *(f"-D{key}={value}" for key, value in properties.items())])
+    jvm = " ".join([f"-Xmx{options.memory}", *(f"-D{key}={slashed(value)}" for key, value in properties.items())])
     say(f"starting {mod[0]} {mod[1]}")
     started = time.monotonic()
     process = game.start(version, run / "game.log", "--jvm", jvm)
@@ -302,6 +365,15 @@ def smoke(options, run, result):
     result.update(seconds=round(time.monotonic() - started, 1), phase=report["phase"] if report else "not_started",
                   mods={entry["id"]: entry["version"] for entry in report["mods"] if entry["paths"] and entry["id"] != PROBE_ID} if report else {})
     judge(report, process.returncode, timed_out, sorted(map(str, (run / "game/crash-reports").glob("*.txt"))), mod, staged)
+
+
+def remove(run):
+    """Windows can hold on to files for a moment after the process that used them has ended."""
+    for _ in range(20 if WINDOWS else 0):
+        with contextlib.suppress(OSError):
+            return shutil.rmtree(run)
+        time.sleep(0.25)
+    shutil.rmtree(run)
 
 
 def main(arguments=None):
@@ -346,7 +418,7 @@ def main(arguments=None):
     finally:
         if run is not None:
             if exit_code == 0 and not options.keep:
-                shutil.rmtree(run)
+                remove(run)
             else:
                 result["run"] = str(run)
                 if exit_code == 1 and (run / "game.log").exists():

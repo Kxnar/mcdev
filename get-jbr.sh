@@ -1,7 +1,8 @@
 #!/bin/sh
 # Fetches JetBrains' Java into the toolkit, for: get-jbr.sh [21|25]
 # With it, 'mcdev reload java' can also add methods, fields and mixins to a running game. dev.gradle uses
-# it by itself once it is here. About 250 MB to download and 330 MB unpacked. Delete the directory to undo this.
+# it by itself once it is here. On Windows, run this in Git Bash.
+# About 250 MB to download and 330 MB unpacked. Delete the directory to undo this.
 set -eu
 major="${1:-}"
 case "$major" in
@@ -12,7 +13,8 @@ esac
 case "$(uname -s)" in
 	Linux) os=linux ;;
 	Darwin) os=osx ;;
-	*) echo "Only for Linux and macOS" >&2; exit 1 ;;
+	MINGW* | MSYS* | CYGWIN*) os=windows ;;
+	*) echo "Only for Linux, macOS and Windows" >&2; exit 1 ;;
 esac
 case "$(uname -m)" in
 	x86_64 | amd64) cpu=x64 ;;

@@ -72,6 +72,20 @@ abstract class MinecraftMixin {
 	}
 	*///?}
 
+	// Off the interactive desktop, such as in a service, Windows never takes a picture for the screen, and Vulkan waits a
+	// second for that in every frame. Nobody sees a hidden window, so the game draws without handing its frames over.
+	//? if >=26.4 {
+	@com.llamalad7.mixinextras.injector.v2.WrapWithCondition(method = "renderFrame", at = @At(value = "INVOKE", target = "Lcom/mojang/renderpearl/api/device/GpuSurface;acquireNextTexture()V"))
+	private boolean mcdev$forScreen(com.mojang.renderpearl.api.device.GpuSurface surface) {
+		return !(ClientBridge.HIDDEN && Bridge.WINDOWS);
+	}
+	//?} else if >=26.2 {
+	/*@com.llamalad7.mixinextras.injector.v2.WrapWithCondition(method = "renderFrame", at = @At(value = "INVOKE", target = "Lcom/mojang/blaze3d/systems/GpuSurface;acquireNextTexture()V"))
+	private boolean mcdev$forScreen(com.mojang.blaze3d.systems.GpuSurface surface) {
+		return !(ClientBridge.HIDDEN && Bridge.WINDOWS);
+	}
+	*///?}
+
 	// Around the calls and not inside the methods, where a mod that cancels them could come first.
 
 	@WrapOperation(method = "handleKeybinds", at = @At(value = "INVOKE", target = "Lnet/minecraft/client/Minecraft;startUseItem()V"))

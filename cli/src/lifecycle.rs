@@ -6,21 +6,18 @@
 //! `mcdev stop`. Each writes to `launch.json` how far it is, so that waiting for the game notices when it failed.
 
 use crate::link::{self, Cancel, Error};
+use crate::os::{self, Family};
 use crate::request::*;
-use crate::run::{Run, lock_holder};
+use crate::run::Run;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::env;
-use std::fs::{self, DirBuilder, File};
+use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write};
-use std::os::fd::AsRawFd;
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
-use std::os::unix::net::UnixStream;
-use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, sleep};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -28,8 +25,6 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 /// Everything Gradle is told. Nothing from a request ever becomes part of it. A daemon of its own ends with
 /// the launch, and without the configuration cache the game always gets this launch's environment.
 const GRADLE: [&str; 3] = ["--no-daemon", "--no-configuration-cache", "--console=plain"];
-/// In the environment of Gradle and its children, so that the worker recognises its own processes.
-const MARK: &str = "MCDEV_LAUNCH";
 const POLL: Duration = Duration::from_millis(100);
 /// For saving the world and shutting Minecraft down.
 const POLITE: Duration = Duration::from_secs(60);
@@ -38,8 +33,6 @@ const LINGER: Duration = Duration::from_secs(15);
 const STOP_TIMEOUT: Duration = Duration::from_secs(120);
 /// How long waiting for a game goes on while nothing is starting one.
 const IDLE: Duration = Duration::from_secs(30);
-/// For a Gradle that someone is starting right now to show up.
-const HESITATE: Duration = Duration::from_secs(1);
 const TAIL_BYTES: u64 = 16 << 10;
 const TAIL_LINES: usize = 40;
 
@@ -108,7 +101,7 @@ fn note(run: &Run, status: &Value) -> io::Result<()> {
 
 /// The last launch of this run and what became of it. None if there was none.
 pub fn last(run: &Run) -> Option<Value> {
-    let live = lock_holder(&launch_lock(run)).is_some();
+    let live = launching(run);
     let mut status: Value = serde_json::from_slice(&fs::read(run.dir.join("launch.json")).ok()?).ok()?;
     if !live && status.get("ended").is_none() {
         status["state"] = json!("failed");
@@ -119,30 +112,20 @@ pub fn last(run: &Run) -> Option<Value> {
 
 /// Whether a launch is running Gradle or the game.
 pub fn launching(run: &Run) -> bool {
-    lock_holder(&launch_lock(run)).is_some()
+    os::locked(&launch_lock(run))
 }
 
-/// When a process began.
-fn began(pid: &str) -> Option<SystemTime> {
-    let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
-    let ticks: f64 = stat.rsplit_once(')')?.1.split_whitespace().nth(19)?.parse().ok()?;
-    let up: f64 = fs::read_to_string("/proc/uptime").ok()?.split_whitespace().next()?.parse().ok()?;
-    let age = up - ticks / unsafe { libc::sysconf(libc::_SC_CLK_TCK) } as f64;
-    SystemTime::now().checked_sub(Duration::from_secs_f64(age.max(0.0)))
+/// dev.gradle locks this for as long as Gradle works on the run, whoever started it. The lock ends with Gradle in
+/// whatever way, and the file was last written when it was taken.
+fn build_lock(run: &Run) -> PathBuf {
+    run.dir.join("build.lock")
 }
 
-/// Whether someone runs this project's Gradle by hand, since a time if one is given. An idle daemon does not count.
+/// Whether Gradle works on this run, since a time if one is given.
 pub fn building(run: &Run, since: Option<SystemTime>) -> bool {
-    let entries = fs::read_dir("/proc").into_iter().flatten().flatten();
-    entries.filter(|e| e.file_name().as_encoded_bytes().iter().all(u8::is_ascii_digit)).any(|e| {
-        let dir = e.path();
-        fs::read_link(dir.join("cwd")).is_ok_and(|cwd| cwd.starts_with(&run.root))
-            && fs::read(dir.join("cmdline")).is_ok_and(|c| {
-                let line = String::from_utf8_lossy(&c);
-                ["GradleWrapperMain", "gradle-wrapper.jar", "GradleMain", "gradlew"].iter().any(|name| line.contains(name))
-            })
-            && since.is_none_or(|since| e.file_name().to_str().and_then(began).is_some_and(|begun| begun > since))
-    })
+    let lock = build_lock(run);
+    let recent = || since.is_none_or(|since| lock.metadata().and_then(|m| m.modified()).is_ok_and(|begun| begun > since));
+    os::locked(&lock) && recent() || os::gradle_works_in(&run.root, since)
 }
 
 /// Waits for a game that is running, starting or about to be started. A launch that fails ends the wait at once.
@@ -164,7 +147,7 @@ pub fn wait_ready(run: &Run, request: &Request, cancel: &Cancel) -> Result<Value
             return Err(Error::new("cancelled", "cancelled"));
         }
         let left = deadline.saturating_duration_since(Instant::now());
-        let game = run.check()? && lock_holder(&run.dir.join("lock")).is_some();
+        let game = run.check()? && os::locked(&run.dir.join("lock"));
         let live = launching(run);
         if left.is_zero() {
             if game || live || building(run, None) {
@@ -173,7 +156,7 @@ pub fn wait_ready(run: &Run, request: &Request, cancel: &Cancel) -> Result<Value
             }
             return Err(run.not_running());
         }
-        if game && UnixStream::connect(run.socket()).is_ok() {
+        if game && os::connect(&run.socket()).is_ok() {
             let mut request = request.clone();
             request.set_timeout(Some((left.as_millis() as u64).max(1)));
             let result = link::send(run, &request, cancel);
@@ -194,7 +177,7 @@ pub fn wait_ready(run: &Run, request: &Request, cancel: &Cancel) -> Result<Value
             if let Some(launch) = launch.clone().filter(|l| l["ended"].as_u64().is_some_and(|ended| ended >= begun)) {
                 return Err(failed(launch));
             }
-            let over = launch.filter(|l| l["state"] == "failed" && quiet > HESITATE);
+            let over = launch.filter(|l| l["state"] == "failed" && quiet > os::GRADLE_STARTS);
             // Someone who names a deadline may know of a game that is only started later.
             let nothing = quiet > IDLE && request.timeout_ms().is_none();
             if over.is_some() || nothing {
@@ -220,8 +203,10 @@ pub fn stop(run: &Run, request: &Request, cancel: &Cancel) -> Result<Value, Erro
             Ok(result)
         }
         Err(error) if error.code == "not_running" => {
-            let Some(worker) = lock_holder(&launch_lock(run)) else { return Err(error) };
-            unsafe { libc::kill(worker, libc::SIGTERM) };
+            if !launching(run) {
+                return Err(error);
+            }
+            os::ask_to_end(&launch_lock(run)).map_err(|e| Error::new("stop_failed", format!("the launch cannot be asked to end: {e}")))?;
             let patience = request.timeout_ms().map_or(STOP_TIMEOUT, Duration::from_millis);
             if !until(patience, || !launching(run)) {
                 return Err(Error::new("timeout", "the launch is still being stopped"));
@@ -236,7 +221,7 @@ pub fn stop(run: &Run, request: &Request, cancel: &Cancel) -> Result<Value, Erro
 pub fn start(run: &Run, options: &Options) -> Result<Value, Error> {
     options.check()?;
     let mut out = json!({"run": run.name, "dir": run.dir});
-    let game = run.check()? && lock_holder(&run.dir.join("lock")).is_some();
+    let game = run.check()? && os::locked(&run.dir.join("lock"));
     let started = !game && !launching(run);
     if started {
         spawn(run, options)?;
@@ -345,12 +330,12 @@ impl Launches {
         let launch = self.own(run);
         let live = launch.as_ref().filter(|l| !l.ended());
         run.check()?;
-        let game = lock_holder(&run.dir.join("lock"));
+        let game = os::locked(&run.dir.join("lock"));
         let owner = if live.is_some() {
             "this_server"
         } else if launching(run) && last(run).is_none_or(|l| l["detached"] != true) {
             "another_server"
-        } else if game.is_some() || launching(run) {
+        } else if game || launching(run) {
             "external"
         } else {
             "none"
@@ -373,7 +358,7 @@ impl Launches {
         if live.is_some_and(|l| l.stopping()) {
             out["state"] = json!("stopping");
         } else if owner != "none" {
-            out["state"] = json!(if game.is_some() { readiness(run) } else { "building" });
+            out["state"] = json!(if game { readiness(run) } else { "building" });
         } else if launch.is_none() {
             out["state"] = json!("not_running");
         }
@@ -440,7 +425,7 @@ fn tail(path: &Path) -> Vec<String> {
 }
 
 fn private(dir: &Path) -> io::Result<()> {
-    match DirBuilder::new().mode(0o700).create(dir) {
+    match os::create_private(dir) {
         Err(e) if e.kind() != io::ErrorKind::AlreadyExists => Err(e),
         _ => Ok(()),
     }
@@ -453,11 +438,11 @@ fn toolkit() -> Result<PathBuf, Error> {
         None => env::current_exe().ok().and_then(|e| Some(e.ancestors().nth(2)?.to_path_buf())).unwrap_or_default(),
     };
     let script = home.join("dev.gradle");
-    script.canonicalize().map_err(|_| Error::new("launch_failed", format!("{} is missing. Set MCDEV_HOME to the built mcdev directory", script.display())))
+    os::canonical(&script).map_err(|_| Error::new("launch_failed", format!("{} is missing. Set MCDEV_HOME to the built mcdev directory", script.display())))
 }
 
 fn spawn(run: &Run, options: &Options) -> Result<Launch, Error> {
-    let gradlew = run.root.join("gradlew");
+    let gradlew = run.root.join(os::GRADLEW);
     if !gradlew.is_file() {
         return Err(Error::new("launch_failed", format!("{} is missing. Only projects with a Gradle wrapper can be started", gradlew.display())));
     }
@@ -480,10 +465,7 @@ fn spawn(run: &Run, options: &Options) -> Result<Launch, Error> {
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
     // Hosts end a server together with its process group. The worker still has a game to save then.
-    unsafe {
-        command.pre_exec(|| if libc::setsid() < 0 { Err(io::Error::last_os_error()) } else { Ok(()) });
-    }
-    let mut worker = command.spawn().map_err(failed)?;
+    let mut worker = os::spawn_detached(&mut command).map_err(failed)?;
     let pipe = worker.stdin.take();
     let mut lines = BufReader::new(worker.stdout.take().expect("stdout is a pipe")).lines();
     let mut next = move || serde_json::from_str::<Value>(&lines.next()?.ok()?).ok();
@@ -513,14 +495,11 @@ fn say(value: &Value) {
 
 /// Takes the lock that keeps other servers out while Gradle has not started the game yet.
 fn claim(run: &Run) -> Result<File, Error> {
-    let file = File::options().create(true).truncate(false).write(true).mode(0o600).open(launch_lock(run)).map_err(failed)?;
-    let mut lock: libc::flock = unsafe { std::mem::zeroed() };
-    lock.l_type = libc::F_WRLCK as _;
-    lock.l_whence = libc::SEEK_SET as _;
-    if unsafe { libc::fcntl(file.as_raw_fd(), libc::F_SETLK, &lock) } != 0 {
+    let file = os::private_file(File::options().create(true).truncate(false).write(true)).open(launch_lock(run)).map_err(failed)?;
+    if !os::lock(&file) {
         return Err(Error::new("already_running", format!("another launch is running a game as {}. Use another name", run.name)));
     }
-    if lock_holder(&run.dir.join("lock")).is_some() {
+    if os::locked(&run.dir.join("lock")) {
         return Err(Error::new(
             "already_running",
             format!("a game that mc_run did not start is running as {0}. Use it with mc_run {{\"action\":\"select\",\"name\":\"{0}\"}}, or start another name", run.name),
@@ -529,66 +508,52 @@ fn claim(run: &Run) -> Result<File, Error> {
     Ok(file)
 }
 
-fn gradle(run: &Run, script: &Path, options: &Options, token: &str) -> io::Result<Child> {
-    let log = File::options().create(true).append(true).mode(0o600).open(log_file(run))?;
-    log.set_len(0)?;
-    let mut command = Command::new(run.root.join("gradlew"));
+fn gradle(run: &Run, script: &Path, options: &Options, family: &Family) -> io::Result<Child> {
+    os::private_file(File::options().create(true).truncate(true).write(true)).open(log_file(run))?;
+    let log = File::options().append(true).open(log_file(run))?;
+    let mut command = Command::new(run.root.join(os::GRADLEW));
     command
         .args(GRADLE)
         .arg("-I")
         .arg(script)
         .arg(if options.server { "runServer" } else { "runClient" })
         .current_dir(&run.root)
-        .env(MARK, token)
         .env("MCDEV_RUN", &run.name)
         .env("MCDEV_DIR", run.base())
+        // On Windows, where even a service has a desktop, dev.gradle only hides the window.
         .env("MCDEV_HEADLESS", if options.window { "0" } else { "1" })
         .env_remove("MCDEV_HIDDEN")
         .envs(options.environment())
         .stdin(Stdio::null())
         .stdout(log.try_clone()?)
-        .stderr(log)
-        .process_group(0);
+        .stderr(log);
     if !options.window {
         // Nothing can appear on a desktop that the game does not know.
         command.env_remove("DISPLAY").env_remove("WAYLAND_DISPLAY");
     }
-    // If even the worker is killed, Gradle goes too, and takes the game with it.
-    unsafe {
-        command.pre_exec(|| if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM) != 0 { Err(io::Error::last_os_error()) } else { Ok(()) });
+    family.spawn(&mut command)
+}
+
+/// Disconnected once the server closes its end.
+fn server() -> Receiver<()> {
+    let (open, server) = channel();
+    thread::spawn(move || {
+        while matches!(io::stdin().read(&mut [0; 16]), Ok(1..)) {}
+        drop(open);
+    });
+    server
+}
+
+/// Whether the server that asked for the launch is gone or wants it no more. Waits a moment for that. A detached
+/// launch has none.
+fn abandoned(server: Option<&Receiver<()>>) -> bool {
+    match server {
+        Some(server) => server.recv_timeout(POLL) == Err(RecvTimeoutError::Disconnected),
+        None => {
+            sleep(POLL);
+            false
+        }
     }
-    command.spawn()
-}
-
-fn marked(pid: i32, token: &str) -> bool {
-    let wanted = format!("{MARK}={token}");
-    fs::read(format!("/proc/{pid}/environ")).is_ok_and(|e| e.split(|b| *b == 0).any(|v| v == wanted.as_bytes()))
-}
-
-/// Gradle, its daemon and the game, wherever they moved to.
-fn family(token: &str) -> Vec<i32> {
-    let entries = fs::read_dir("/proc").into_iter().flatten().flatten();
-    entries.filter_map(|e| e.file_name().to_str()?.parse().ok()).filter(|pid| marked(*pid, token)).collect()
-}
-
-static ASKED: AtomicBool = AtomicBool::new(false);
-
-extern "C" fn asked(_: libc::c_int) {
-    ASKED.store(true, Ordering::Relaxed);
-}
-
-/// Whether the launch should end: `mcdev stop` asked, or the server closed its end. Waits a moment for that.
-fn abandoned(detached: bool) -> bool {
-    if ASKED.load(Ordering::Relaxed) {
-        return true;
-    }
-    if detached {
-        sleep(POLL);
-        return false;
-    }
-    let mut poll = libc::pollfd { fd: 0, events: libc::POLLIN, revents: 0 };
-    let ready = unsafe { libc::poll(&mut poll, 1, POLL.as_millis() as i32) };
-    ready > 0 && !matches!(io::stdin().read(&mut [0; 16]), Ok(1..))
 }
 
 fn until(limit: Duration, mut done: impl FnMut() -> bool) -> bool {
@@ -603,14 +568,13 @@ fn until(limit: Duration, mut done: impl FnMut() -> bool) -> bool {
 }
 
 /// Saves and stops our game if there is one, then ends Gradle and whatever else is left.
-fn wind_down(run: &Run, gradle: &mut Child, token: &str, report: &mut Value) {
-    let ours = || lock_holder(&run.dir.join("lock")).is_some_and(|pid| marked(pid, token));
-    if ours() && UnixStream::connect(run.socket()).is_ok() {
+fn wind_down(run: &Run, gradle: &mut Child, family: &Family, report: &mut Value) {
+    if family.owns_game(run) && os::connect(&run.socket()).is_ok() {
         let request = Request::World(World { action: Some(WorldAction::Stop), timeout_ms: Some(POLITE.as_millis() as u64), ..World::default() });
         match link::send(run, &request, &Cancel::default()) {
             Ok((game, _)) => report["game"] = game,
             // Someone else asked first, or it was just leaving.
-            Err(e) if matches!(e.code.as_str(), "stopping" | "not_running") => drop(until(POLITE, || !ours())),
+            Err(e) if matches!(e.code.as_str(), "stopping" | "not_running") => drop(until(POLITE, || !os::locked(&run.dir.join("lock")))),
             Err(e) => report["stop_error"] = json!(e),
         }
         // Gradle ends by itself once the game has.
@@ -619,41 +583,39 @@ fn wind_down(run: &Run, gradle: &mut Child, token: &str, report: &mut Value) {
         }
     }
     if matches!(gradle.try_wait(), Ok(None)) {
-        // Its daemon then cancels the build, or the game.
-        unsafe { libc::kill(-(gradle.id() as i32), libc::SIGTERM) };
+        family.interrupt(gradle);
     }
     let gone = |gradle: &mut Child| {
         let _ = gradle.try_wait();
-        family(token).is_empty()
+        family.left().is_empty()
     };
     if until(LINGER, || gone(gradle)) {
         return;
     }
     report["forced"] = json!(true);
-    for signal in [libc::SIGTERM, libc::SIGKILL] {
-        for pid in family(token) {
-            unsafe { libc::kill(pid, signal) };
-        }
+    for politely in [true, false] {
+        family.kill(politely);
         if until(Duration::from_secs(5), || gone(gradle)) {
             return;
         }
     }
-    report["left_running"] = json!(family(token));
+    report["left_running"] = json!(family.left());
 }
 
 /// The hidden command behind `mc_run start` and `mcdev start`. It lives as long as the launch.
 pub fn work(run: &Run, script: &Path, options: &str) -> Result<(), Error> {
+    if os::leave_parent().map_err(failed)? {
+        return Ok(());
+    }
     let options: Options = serde_json::from_str(options).map_err(|e| Error::new("bad_request", e.to_string()))?;
-    unsafe { libc::signal(libc::SIGTERM, asked as extern "C" fn(libc::c_int) as libc::sighandler_t) };
-    let begin = || -> Result<(File, Child, String), Error> {
+    let begin = || -> Result<(File, Child, Family), Error> {
         let lock = claim(run)?;
-        let mut random = [0; 16];
-        File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut random)).map_err(failed)?;
-        let token: String = random.iter().map(|b| format!("{b:02x}")).collect();
-        let child = gradle(run, script, &options, &token).map_err(|e| Error::new("launch_failed", format!("{}: {e}", run.root.join("gradlew").display())))?;
-        Ok((lock, child, token))
+        os::heed_requests_to_end(&launch_lock(run)).map_err(failed)?;
+        let family = Family::new().map_err(failed)?;
+        let child = gradle(run, script, &options, &family).map_err(|e| Error::new("launch_failed", format!("{}: {e}", run.root.join(os::GRADLEW).display())))?;
+        Ok((lock, child, family))
     };
-    let (lock, mut child, token) = match begin() {
+    let (lock, mut child, family) = match begin() {
         Ok(begun) => begun,
         Err(error) => {
             say(&json!({"error": error}));
@@ -664,25 +626,24 @@ pub fn work(run: &Run, script: &Path, options: &str) -> Result<(), Error> {
     let _ = note(run, &about);
     say(&json!({"state": "building"}));
     let mut report = json!({});
+    let server = if options.detached { None } else { Some(server()) };
     let ended = loop {
         if let Ok(Some(status)) = child.try_wait() {
             break Some(status);
         }
-        if abandoned(options.detached) {
+        if os::asked_to_end(&launch_lock(run)) || abandoned(server.as_ref()) {
             break None;
         }
     };
-    wind_down(run, &mut child, &token, &mut report);
+    wind_down(run, &mut child, &family, &mut report);
     report["state"] = json!(match ended {
         None => "stopped",
         Some(status) if status.success() => "exited",
         Some(_) => "failed",
     });
     if let Ok(Some(status)) = child.try_wait() {
-        match status.code() {
-            Some(code) => report["exit_code"] = json!(code),
-            None => report["signal"] = json!(status.signal()),
-        }
+        let (key, value) = os::ending(status);
+        report[key] = value;
     }
     let mut last = about;
     for (key, value) in report.as_object().into_iter().flatten() {
@@ -699,18 +660,6 @@ pub fn work(run: &Run, script: &Path, options: &str) -> Result<(), Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn only_marked_processes_are_ours() {
-        let mut child = Command::new("sleep").arg("30").env(MARK, "one").spawn().unwrap();
-        let pid = child.id() as i32;
-        assert!(until(Duration::from_secs(5), || marked(pid, "one")));
-        assert!(!marked(pid, "on") && !marked(pid, "two") && !marked(std::process::id() as i32, "one"));
-        assert!(family("one").contains(&pid));
-        child.kill().unwrap();
-        child.wait().unwrap();
-        assert!(!family("one").contains(&pid));
-    }
 
     #[test]
     fn only_what_was_asked_for_reaches_gradle() {

@@ -1,6 +1,7 @@
 package dev.mcdev;
 
 import java.io.ByteArrayInputStream;
+import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.file.Files;
@@ -98,7 +99,7 @@ public final class Substitutions {
 					found.add(new Root(source, output, modOf(output), bundled));
 					try (Stream<Path> files = Files.walk(source)) {
 						for (Path file : (Iterable<Path>) files.filter(f -> Files.isRegularFile(f, LinkOption.NOFOLLOW_LINKS))::iterator) {
-							String relative = source.relativize(file).toString();
+							String relative = relative(source, file);
 							Matcher pack = BUNDLED.matcher(relative);
 							if (pack.matches()) bundled.add(pack.group(1));
 							Path built = output.resolve(relative);
@@ -111,6 +112,11 @@ public final class Substitutions {
 			}
 			return found;
 		});
+	}
+
+	/** With slashes on Windows too, as in an ID. */
+	private static String relative(Path source, Path file) {
+		return source.relativize(file).toString().replace(File.separatorChar, '/');
 	}
 
 	private static byte[] digest(byte[] bytes) {
@@ -187,7 +193,7 @@ public final class Substitutions {
 		for (Root root : roots.join()) {
 			try (Stream<Path> files = Files.walk(root.source)) {
 				for (Path file : (Iterable<Path>) files.filter(f -> Files.isRegularFile(f, LinkOption.NOFOLLOW_LINKS)).sorted()::iterator) {
-					String relative = root.source.relativize(file).toString();
+					String relative = relative(root.source, file);
 					Matcher parts = FILE.matcher(relative);
 					if (!parts.matches() || !parts.group("type").equals(type.getDirectory())) continue;
 					String bundled = parts.group("bundled");
@@ -293,7 +299,7 @@ public final class Substitutions {
 	public static void applied(List<Applied> applied) {
 		for (Applied one : applied) {
 			for (Root root : roots.join()) {
-				if (one.edit.file.startsWith(root.source)) LAST.put(root.source.relativize(one.edit.file).toString(), digest(one.edit.bytes));
+				if (one.edit.file.startsWith(root.source)) LAST.put(relative(root.source, one.edit.file), digest(one.edit.bytes));
 			}
 		}
 	}

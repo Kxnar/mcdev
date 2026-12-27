@@ -41,7 +41,7 @@ Dependencies are not found for you. A missing one fails with `exited`, and the l
 
 ## What it needs
 
-- Linux and Python 3.9 or later. No display, graphics driver or Xvfb.
+- Linux or Windows, and Python 3.9 or later. No display, graphics driver or Xvfb. On Windows, start it with `python release-smoke\release_smoke.py`.
 - JDK 25 as `JAVA_HOME` or `--java`, for HeadlessMc and to compile the probe below.
 - The Java that the game asks for, if that is not 25: `--java` with a Java 17 for Minecraft 1.20.1, a Java 21 for 1.21.x. None is downloaded.
 - About 300 MB of downloads for the first version and room for the game's heap, 2 GB unless `--memory` says otherwise. One test runs at a time, others wait.
