@@ -4,13 +4,13 @@
 const examples = [
   {
     id: 'gauge',
-    name: 'Check the light',
+    name: 'Read the gauge',
     from: 'Gauge', to: 'Tooltip',
     bounds: [138, 56, 10, 50],
     command: 'mcdev hover part heliograph:kiln.light_store --revision 24',
     before: 'A partly filled light gauge',
-    after: 'The tooltip reads 1198 / 1600 lumens',
-    result: 'Hovering over the gauge shows how much light the kiln has stored. It holds 1,198 lumens out of 1,600.'
+    after: 'The tooltip shows 1,198 of 1,600 lumens',
+    result: 'Hovering over the gauge shows how many lumens the kiln has stored.'
   },
   {
     id: 'input',
@@ -20,7 +20,7 @@ const examples = [
     command: 'mcdev click slot 0 --hold shift --revision 24',
     before: '23 raw copper in the input slot',
     after: 'An empty input slot',
-    result: 'The agent shift-clicks the input slot. All 23 pieces of raw copper move to the player’s hotbar.'
+    result: 'Shift-clicking slot 0 moves the raw copper to the player’s hotbar.'
   },
   {
     id: 'smelt',
@@ -30,7 +30,7 @@ const examples = [
     command: 'mcdev step 35',
     before: '23 raw copper and 7 ingots',
     after: '22 raw copper and 8 ingots',
-    result: 'The agent advances the game by exactly 35 ticks. The kiln smelts one more ingot.'
+    result: 'After 35 ticks the game pauses again so the agent can check the output.'
   },
   {
     id: 'output',
@@ -40,7 +40,7 @@ const examples = [
     command: 'mcdev click slot 1 --hold shift --revision 24',
     before: '7 ingots in the output slot',
     after: 'An empty output slot',
-    result: 'The agent shift-clicks the output slot. All 7 copper ingots move to the player’s hotbar.'
+    result: 'Shift-clicking slot 1 takes the whole stack of ingots and leaves the raw copper in place.'
   },
   {
     id: 'powered',
@@ -50,7 +50,7 @@ const examples = [
     command: 'mcdev click part heliograph:kiln.mode.powered --revision 24',
     before: 'Always active is selected',
     after: 'The redstone torch is selected',
-    result: 'The agent clicks the torch by name. The kiln now needs a redstone signal to run.'
+    result: 'The agent clicks the torch by name to make the kiln wait for a redstone signal.'
   }
 ];
 
@@ -104,7 +104,7 @@ function select(index) {
 }
 
 markers[selected].setAttribute('aria-pressed', 'true');
-byId('instruction').textContent = 'Pick a marker to see what your agent can do.';
+byId('instruction').textContent = 'Pick a marker to see what the command does.';
 document.querySelector('.arrows').hidden = false;
 byId('previous').onclick = () => select((selected + examples.length - 1) % examples.length);
 byId('next').onclick = () => select((selected + 1) % examples.length);
@@ -121,7 +121,7 @@ copy.onclick = async () => {
     status.textContent = 'Copied';
   } catch {
     window.getSelection().selectAllChildren(prompt);
-    status.textContent = 'Prompt selected. Use Copy on your device.';
+    status.textContent = 'Copy the selected text manually.';
   }
   reset = setTimeout(() => status.textContent = '', 4000);
 };

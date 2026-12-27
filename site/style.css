@@ -208,7 +208,7 @@ header p { margin-top: 16px; font-size: 18px; text-wrap: balance }
   background: #111114e6;
   border: 1px solid #ffffff42;
   padding: 8px 14px;
-  border-radius: 24px;
+  border-radius: 6px;
   font: 500 14px system-ui, sans-serif;
   gap: 7px;
 }
