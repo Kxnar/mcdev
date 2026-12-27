@@ -217,17 +217,27 @@ public final class ClientBridge implements ClientModInitializer, ClientSide {
 		this.awaitReady(call);
 	}
 
+	private static final int ARRIVED = 1, HOPELESS = 0, NOT_HERE = -1;
+
 	/** Whether what surrounds the player arrived and was drawn before most of the time ran out. */
 	@Override
 	public boolean arrived(Call call) {
 		long spare = Math.min(1_000_000_000L, call.remainingNanos() / 4);
-		int[] frames = {0};
-		return FRAME.await(call, () -> "no frame was drawn", () -> {
-			frames[0] = missing() == null && ClientMc.terrainDrawn() ? frames[0] + 1 : 0;
-			// Behind a menu that pauses the game nothing arrives.
-			boolean hopeless = call.remainingNanos() < spare || frames[0] == 0 && Minecraft.getInstance().isPaused();
-			return frames[0] >= 3 ? Boolean.TRUE : hopeless ? Boolean.FALSE : null;
-		});
+		int outcome;
+		do {
+			// Until it is here there is nothing new to draw.
+			if (RenderOnDemand.enabled()) TICK.await(call, () -> "chunks are still loading", () -> missing() == null || call.remainingNanos() < spare || Minecraft.getInstance().isPaused() ? Boolean.TRUE : null);
+			int[] frames = {0};
+			outcome = FRAME.await(call, () -> "no frame was drawn", () -> {
+				String missing = missing();
+				frames[0] = missing == null && ClientMc.terrainDrawn() ? frames[0] + 1 : 0;
+				if (frames[0] >= 3) return ARRIVED;
+				// Behind a menu that pauses the game nothing arrives.
+				if (call.remainingNanos() < spare || frames[0] == 0 && Minecraft.getInstance().isPaused()) return HOPELESS;
+				return missing != null && RenderOnDemand.enabled() ? NOT_HERE : null;
+			});
+		} while (outcome == NOT_HERE);
+		return outcome == ARRIVED;
 	}
 
 	@Override

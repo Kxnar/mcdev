@@ -199,6 +199,41 @@ def warms_up():
 
 
 @check
+def moving_view():
+    """A view that moves is not terrain that changes. A picture comes at once, and shows what came into view."""
+    fresh()
+    for x in (-1, 0):
+        mc("setblock", x, 65, 8, "minecraft:gold_block")
+    mc("camera", "orbit", 0, 65, 0, "--distance", 8, "--speed", 60, "--seconds", 30)
+    try:
+        settle()
+        asked = time.time()
+        first = shot("orbit.png", "--no-hud")
+        took = time.time() - asked
+        settle()
+        assert differing(first, shot("orbit-later.png", "--no-hud")) > 0.01, "the camera did not go on"
+        mc("camera", "pose", 0.5, 70, -6, 0, 30)
+        settle()
+        mc("camera", "pose", 0.5, 70, -6, 180, 30, "--over", 3)
+        moved = time.time()
+        on_the_way = shot("way.png", "--no-hud")
+        reached = time.time() - moved
+        time.sleep(max(0, 3.5 - reached))
+        # It turned to where nothing was drawn before. Now it rests, so this waits for all of it.
+        turned = shot("there.png", "--no-hud")
+        mc("wait", "frames", 200)
+        later = shot("there-later.png", "--no-hud")
+        print(f"      a picture took {took * 1000:.0f} ms while in orbit and {reached * 1000:.0f} ms on the way")
+        # An orbit over new terrain is given a second. One that counts as change would take five.
+        assert took < 2.5 and reached < 1.5, (took, reached)
+        assert differing(on_the_way, turned) > 0.01, "the picture on the way shows the end"
+        assert differing(turned, later) < 0.03, differing(turned, later)
+    finally:
+        mc("camera", "reset")
+        fresh()
+
+
+@check
 def interface():
     fresh()
     mc("setblock", 0, 65, 2, "minecraft:chest[facing=north]")

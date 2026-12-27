@@ -43,6 +43,8 @@ public final class View {
 	private static String kind;
 	private static Pose pose;
 	private static long poseUntil;
+	/** When a move to a pose is over. */
+	private static long arrives;
 	private static CameraType cameraBefore;
 	/** By whether it is the hitboxes, or else the chunk borders. */
 	private static final Map<Boolean, Overlay> OVERLAYS = new HashMap<>();
@@ -119,6 +121,11 @@ public final class View {
 		cameraBefore = null;
 	}
 
+	/** Whether the camera is on its way to a pose. An orbit has no end to wait for, so it does not count. */
+	static boolean travelling() {
+		return pose != null && GameClock.nanos() - arrives < 0;
+	}
+
 	/** Which debug camera is in use, or null. */
 	static String camera() {
 		return pose == null ? null : kind;
@@ -159,6 +166,7 @@ public final class View {
 		minecraft.options.setCameraType(CameraType.THIRD_PERSON_BACK);
 		pose = next;
 		poseUntil = until;
+		arrives = GameClock.nanos();
 	}
 
 	static JsonObject pose(Call call) {
@@ -167,7 +175,16 @@ public final class View {
 		Vec3 position = new Vec3(at[0], at[1], at[2]);
 		float yaw = (float) args.number("yaw", -360, 360), pitch = (float) args.number("pitch", -90, 90);
 		double over = args.number("over", 0, 600, 0);
-		long begun = GameClock.nanos(), until = until(args) + (long) (over * 1e9);
+		if (over == 0) return pose(call, position, yaw, pitch, over);
+		// What is in view now is complete before the move begins, and every frame of the move is drawn.
+		// A picture on the way then shows the way, however long terrain takes to build.
+		try (RenderOnDemand.Hold hold = RenderOnDemand.hold(call)) {
+			return pose(call, position, yaw, pitch, over);
+		}
+	}
+
+	private static JsonObject pose(Call call, Vec3 position, float yaw, float pitch, double over) {
+		long begun = GameClock.nanos(), until = until(call.args) + (long) (over * 1e9);
 		return started(call, () -> {
 			var player = Minecraft.getInstance().player;
 			Placed from = placed != null ? placed : new Placed(player.getEyePosition(), player.getYRot(), player.getXRot());
@@ -175,6 +192,7 @@ public final class View {
 				double part = over == 0 ? 1 : eased((GameClock.nanos() - begun) / 1e9 / over);
 				place(camera, new Placed(from.position.lerp(position, part), from.yaw + net.minecraft.util.Mth.wrapDegrees(yaw - from.yaw) * part, from.pitch + (pitch - from.pitch) * part));
 			}, until);
+			arrives = begun + (long) (over * 1e9);
 			JsonObject out = new JsonObject();
 			out.addProperty("camera", "pose");
 			out.add("at", Reads.vec(position));

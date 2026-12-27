@@ -49,3 +49,4 @@ accessible	field	net/minecraft/client/sounds/WeighedSoundEvents	list	Ljava/util/
 accessible	field	net/minecraft/world/level/Level	soundSeedGenerator	Lnet/minecraft/util/RandomSource;
 accessible	field	net/minecraft/client/gui/screens/BackupConfirmScreen	onProceed	Lnet/minecraft/client/gui/screens/BackupConfirmScreen$Listener;
 accessible	field	net/minecraft/client/gui/Hud	isHidden	Z
+accessible	field	net/minecraft/client/renderer/chunk/SectionRenderDispatcher$RenderSection	uploadedTime	J

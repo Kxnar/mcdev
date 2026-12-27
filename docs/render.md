@@ -19,6 +19,7 @@ The idea is from [hmc-optimizations](https://github.com/headlesshq/hmc-optimizat
 | Pictures, captures, recordings | Every frame while they run. |
 | `--fixed` recordings, with or without a seed | Every frame, after a warm-up that ends before the clock is held. |
 | `wait frames`, `wait ready`, and actions that wait for a frame | Every frame until they are done. |
+| `camera pose --over` | Every frame until the camera is there, after a warm-up that ends before it sets off. |
 | `trace start` to `trace stop` | Every frame, so a trace is of a game that draws. |
 | `state performance` | Draws for a second and reports that second. |
 | A screen or a loading overlay is open, or no world is | Every frame. Screens react to the pointer while they are drawn. |
@@ -28,7 +29,9 @@ A client that rests still runs client and server ticks, packets, light updates, 
 
 ## Fresh pictures
 
-While it rests, chunks that changed or came into view are not built. A picture, capture, recording, trace or measurement therefore first draws until the terrain in view has stayed the same for 10 frames and 150 ms and has faded in, and then does what it always does. After a rest a picture so takes a few tenths of a second longer. Terrain that never settles, such as a machine that keeps changing blocks, is drawn as it is after 5 seconds, or after half of the request's deadline if that is shorter.
+While it rests, chunks that changed or came into view are not built. A picture, capture, recording, trace or measurement therefore first draws until the terrain in view has stayed the same for 10 frames and 150 ms, and then does what it always does. After a rest a picture so takes a few tenths of a second longer. New terrain in view is shown at once instead of fading in, because it would have done that during the rest. Terrain that never settles, such as a machine that keeps changing blocks, is drawn as it is after 5 seconds, or after half of the request's deadline if that is shorter.
+
+A view that moves, such as `camera orbit`, does not count as terrain that changes. If it keeps coming to terrain that is not built yet, the picture is taken after a second.
 
 Server ticks go on during the warm-up. For a scene that must not move before the first frame, `mcdev pause` first.
 
