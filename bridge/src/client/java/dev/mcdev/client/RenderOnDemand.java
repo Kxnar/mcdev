@@ -1,5 +1,7 @@
 package dev.mcdev.client;
 
+import java.util.IdentityHashMap;
+import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.locks.LockSupport;
 
@@ -9,6 +11,7 @@ import dev.mcdev.Randomness;
 import dev.mcdev.Trace;
 import dev.mcdev.World;
 import net.minecraft.client.Minecraft;
+import net.minecraft.world.phys.Vec3;
 
 /**
  * Leaves out frames nobody looks at, in a headless run that asks for it. On Windows that is one with a hidden window. The game loop, ticks, packets,
@@ -28,7 +31,7 @@ public final class RenderOnDemand {
 	private static final int AFTERWARDS = 10;
 
 	private static final int QUIET_FRAMES = 10;
-	private static final long QUIET_NANOS = 150_000_000L, LONGEST_WARMUP = 5_000_000_000L;
+	private static final long QUIET_NANOS = 150_000_000L, LONGEST_WARMUP = 5_000_000_000L, LONGEST_MOVING = 1_000_000_000L;
 
 	private static final AtomicInteger HOLDS = new AtomicInteger();
 	/** Whether frames were left out since the terrain was last known to be complete. */
@@ -106,7 +109,7 @@ public final class RenderOnDemand {
 			afterwards--;
 			return true;
 		}
-		return HOLDS.get() > 0 || ClientBridge.FRAME.awaited() || Grabber.any() || Trace.running() || System.nanoTime() - lastDrawn >= LONGEST_GAP;
+		return HOLDS.get() > 0 || View.travelling() || ClientBridge.FRAME.awaited() || Grabber.any() || Trace.running() || System.nanoTime() - lastDrawn >= LONGEST_GAP;
 	}
 
 	// Requests.
@@ -130,24 +133,31 @@ public final class RenderOnDemand {
 		return HOLDS::decrementAndGet;
 	}
 
-	/** Sections are found, built, uploaded and faded in over several frames, each of which may reveal more. */
+	/** Sections are found, built and uploaded over several frames, each of which may reveal more. */
 	private static void warmUp(Call call) {
 		long begun = System.nanoTime(), longest = Math.min(LONGEST_WARMUP, call.remainingNanos() / 2);
-		long[] last = {0, begun};
+		long[] changed = {begun};
 		int[] quiet = {0};
+		Map<Object, Object> known = new IdentityHashMap<>();
+		Vec3[] view = {null, null};
 		ClientBridge.FRAME.await(call, () -> "the terrain is still being drawn", () -> {
 			if (Minecraft.getInstance().level == null) return Boolean.TRUE;
 			ClientMc.active();
-			long now = System.nanoTime(), terrain = ClientMc.terrain();
-			if (terrain == 0 || terrain != last[0]) {
-				last[0] = terrain;
-				last[1] = now;
-				quiet[0] = 0;
-			} else {
+			ClientMc.endFades();
+			long now = System.nanoTime();
+			Vec3 position = ClientMc.cameraPosition(), forward = ClientMc.cameraForward();
+			boolean moved = view[0] != null && !(position.equals(view[0]) && forward.equals(view[1]));
+			view[0] = position;
+			view[1] = forward;
+			if (ClientMc.terrainRests(known, moved)) {
 				quiet[0]++;
+			} else {
+				changed[0] = now;
+				quiet[0] = 0;
 			}
-			// Terrain that never rests, such as a machine changing blocks, is drawn as it is.
-			if ((quiet[0] < QUIET_FRAMES || now - last[1] < QUIET_NANOS) && now - begun < longest) return null;
+			// Terrain that never rests, such as a machine changing blocks, is drawn as it is. A view that moves over
+			// terrain nobody has seen waits less, because it would show some of that unfinished anyway.
+			if ((quiet[0] < QUIET_FRAMES || now - changed[0] < QUIET_NANOS) && now - begun < (moved ? Math.min(longest, LONGEST_MOVING) : longest)) return null;
 			stale = false;
 			return Boolean.TRUE;
 		});

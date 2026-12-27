@@ -3,6 +3,7 @@ package dev.mcdev.client;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.Map;
 import java.util.OptionalLong;
 import java.util.function.Consumer;
 
@@ -371,38 +372,55 @@ final class ClientMc {
 	}
 	*///?}
 
-	/** Stands for the terrain in view and changes with it. 0 while some is still being built or fades in. */
-	static long terrain() {
-		if (!terrainDrawn()) return 0;
-		long sum = 1;
+	/** Ends the fading in of what is in view. It would be over had the frames that were left out been drawn. */
+	static void endFades() {
+		//? if >=26.1 {
+		for (var section : minecraft().levelRenderer.visibleSections()) if (section.uploadedTime != 0) section.uploadedTime = 1;
+		//?} else if >=1.21.11 {
+		/*for (var section : minecraft().levelRenderer.visibleSections) if (section.uploadedTime != 0) section.uploadedTime = 1;
+		*///?}
+	}
+
+	/**
+	 * Whether the terrain in view is complete and as it was at the last look. Sections are kept in `known` with what is
+	 * drawn for them. One that comes into view because the view moved is no change.
+	 */
+	static boolean terrainRests(Map<Object, Object> known, boolean moved) {
+		if (!terrainDrawn()) return false;
+		boolean same = true;
 		//? if >=26.4 {
 		long now = net.minecraft.util.Util.getMillis(), fade = Math.round(minecraft().options.chunkSectionFadeInTime().get() * 1000);
 		// After a teleport the build queue can be empty before the first mesh arrives.
 		// The client can already draw a block outline against an otherwise empty sky.
 		var client = minecraft();
 		if (client.hitResult instanceof BlockHitResult hit && hit.getType() == HitResult.Type.BLOCK
-			&& !client.levelRenderer.isSectionCompiledAndVisible(hit.getBlockPos(), fade)) return 0;
+			&& !client.levelRenderer.isSectionCompiledAndVisible(hit.getBlockPos(), fade)) return false;
 		for (var section : minecraft().levelRenderer.visibleSections()) {
-			if (section.getVisibility(now, fade) < 1) return 0;
-			sum = sum * 31 + System.identityHashCode(section.getSectionMesh());
+			if (section.getVisibility(now, fade) < 1) return false;
+			same &= isKnown(known, section, section.getSectionMesh(), moved);
 		}
 		//?} else if >=26.1 {
 		/*long now = net.minecraft.util.Util.getMillis();
 		for (var section : minecraft().levelRenderer.visibleSections()) {
-			if (section.getVisibility(now) < 1) return 0;
-			sum = sum * 31 + System.identityHashCode(section.getSectionMesh());
+			if (section.getVisibility(now) < 1) return false;
+			same &= isKnown(known, section, section.getSectionMesh(), moved);
 		}
 		*///?} else if >=1.21.11 {
 		/*long now = net.minecraft.util.Util.getMillis();
 		for (var section : minecraft().levelRenderer.visibleSections) {
-			if (section.getVisibility(now) < 1) return 0;
-			sum = sum * 31 + System.identityHashCode(section.getSectionMesh());
+			if (section.getVisibility(now) < 1) return false;
+			same &= isKnown(known, section, section.getSectionMesh(), moved);
 		}
 		*///?} else if >=1.20.5 {
-		/*for (var section : minecraft().levelRenderer.visibleSections) sum = sum * 31 + System.identityHashCode(section.getCompiled());
+		/*for (var section : minecraft().levelRenderer.visibleSections) same &= isKnown(known, section, section.getCompiled(), moved);
 		*///?} else
-		/*for (var visible : minecraft().levelRenderer.renderChunksInFrustum) sum = sum * 31 + System.identityHashCode(visible.chunk.getCompiledChunk());*/
-		return sum == 0 ? 1 : sum;
+		/*for (var visible : minecraft().levelRenderer.renderChunksInFrustum) same &= isKnown(known, visible.chunk, visible.chunk.getCompiledChunk(), moved);*/
+		return same;
+	}
+
+	private static boolean isKnown(Map<Object, Object> known, Object section, Object drawn, boolean moved) {
+		Object before = known.put(section, drawn);
+		return before == drawn || before == null && moved;
 	}
 
 	/** The game draws less often once nobody touched it for a minute. */
@@ -426,6 +444,13 @@ final class ClientMc {
 		/*return minecraft().gameRenderer.getMainCamera().position();
 		*///?} else
 		/*return minecraft().gameRenderer.getMainCamera().getPosition();*/
+	}
+
+	static Vec3 cameraForward() {
+		//? if >=26.1 {
+		return forward(minecraft().gameRenderer.mainCamera());
+		//?} else
+		/*return forward(minecraft().gameRenderer.getMainCamera());*/
 	}
 
 	static Vec3 forward(Camera camera) {
