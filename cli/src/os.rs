@@ -4,6 +4,9 @@
 #[cfg_attr(unix, path = "os/unix.rs")]
 #[cfg_attr(windows, path = "os/windows.rs")]
 mod here;
+// Linux has signals, but the tests run there too.
+#[cfg(any(windows, test))]
+mod stop_file;
 
 pub use here::*;
 

@@ -496,7 +496,7 @@ fn say(value: &Value) {
 /// Takes the lock that keeps other servers out while Gradle has not started the game yet.
 fn claim(run: &Run) -> Result<File, Error> {
     let file = os::private_file(File::options().create(true).truncate(false).write(true)).open(launch_lock(run)).map_err(failed)?;
-    if !os::lock(&file) {
+    if !os::claim(&launch_lock(run), &file).map_err(failed)? {
         return Err(Error::new("already_running", format!("another launch is running a game as {}. Use another name", run.name)));
     }
     if os::locked(&run.dir.join("lock")) {
@@ -610,7 +610,6 @@ pub fn work(run: &Run, script: &Path, options: &str) -> Result<(), Error> {
     let options: Options = serde_json::from_str(options).map_err(|e| Error::new("bad_request", e.to_string()))?;
     let begin = || -> Result<(File, Child, Family), Error> {
         let lock = claim(run)?;
-        os::heed_requests_to_end(&launch_lock(run)).map_err(failed)?;
         let family = Family::new().map_err(failed)?;
         let child = gradle(run, script, &options, &family).map_err(|e| Error::new("launch_failed", format!("{}: {e}", run.root.join(os::GRADLEW).display())))?;
         Ok((lock, child, family))

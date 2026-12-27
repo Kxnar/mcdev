@@ -103,10 +103,14 @@ extern "C" fn asked(_: libc::c_int) {
     ASKED.store(true, Ordering::Relaxed);
 }
 
-/// From now on the holder of this lock, which is us, notices when it is asked to end.
-pub fn heed_requests_to_end(_lock: &Path) -> io::Result<()> {
+/// Takes the lock of a launch for as long as the file is open. False if another process has it. From then on we
+/// notice when we are asked to end. A signal before that ends us at once, and nothing has been started yet.
+pub fn claim(_lock: &Path, file: &File) -> io::Result<bool> {
+    if !lock(file) {
+        return Ok(false);
+    }
     unsafe { libc::signal(libc::SIGTERM, asked as extern "C" fn(libc::c_int) as libc::sighandler_t) };
-    Ok(())
+    Ok(true)
 }
 
 pub fn asked_to_end(_lock: &Path) -> bool {

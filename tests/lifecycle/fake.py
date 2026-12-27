@@ -286,6 +286,14 @@ def a_launch_ends_while_it_builds(project):
     assert "stopped" in project.cli("stop")
     assert not project.processes()
     assert project.cli("stop", code=1)["code"] == "not_running"
+    # Neither of these stops is for the next launch.
+    before = len(project.launches())
+    project.cli("start")
+    until(lambda: len(project.launches()) > before, "Gradle starts again")
+    time.sleep(1)
+    assert project.cli("wait", "ready", "--timeout", "300ms", code=1)["detail"]["state"] == "building"
+    assert "stopped" in project.cli("stop")
+    assert not project.processes()
 
 
 @check

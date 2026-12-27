@@ -1,5 +1,6 @@
 //! Windows 10 1809 or later, for its Unix sockets.
 
+use super::stop_file;
 use crate::run::Run;
 use serde_json::{Value, json};
 use socket2::{Domain, SockAddr, Socket, Type};
@@ -215,27 +216,19 @@ pub fn leave_parent() -> io::Result<bool> {
     spawn_detached(&mut command).map(|_| true)
 }
 
-/// Windows has no signal for a process without a window, so this file next to the lock is one.
-fn request(lock: &Path) -> PathBuf {
-    lock.with_extension("stop")
-}
-
-/// From now on the holder of this lock, which is us, notices when it is asked to end.
-pub fn heed_requests_to_end(lock: &Path) -> io::Result<()> {
-    // One that is there was meant for someone before us.
-    match std::fs::remove_file(request(lock)) {
-        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
-        _ => Ok(()),
-    }
+/// Takes the lock of a launch for as long as the file is open. False if another process has it. From then on we
+/// notice when we are asked to end. Windows has no signal for a process without a window, so a file is one.
+pub fn claim(lock: &Path, file: &File) -> io::Result<bool> {
+    stop_file::claim(lock, || self::lock(file))
 }
 
 pub fn asked_to_end(lock: &Path) -> bool {
-    request(lock).exists()
+    stop_file::asked(lock)
 }
 
 /// Asks whoever holds this lock to end.
 pub fn ask_to_end(lock: &Path) -> io::Result<()> {
-    std::fs::write(request(lock), "")
+    stop_file::ask(lock, || locked(lock))
 }
 
 /// How long Gradle may take from its start until dev.gradle marks the run.
@@ -378,6 +371,25 @@ mod tests {
     fn directories_others_can_enter_are_not_private() {
         assert!(!is_private(Path::new(r"C:\Users\Public")).unwrap());
         assert!(!is_private(Path::new(r"C:\Windows")).unwrap());
+    }
+
+    #[test]
+    fn a_launch_is_asked_only_while_it_runs() {
+        let path = std::env::temp_dir().join(format!("mcdev-launch-{}.lock", std::process::id()));
+        let open = || File::options().create(true).truncate(false).write(true).open(&path).unwrap();
+        let first = open();
+        assert!(claim(&path, &first).unwrap() && !asked_to_end(&path));
+        ask_to_end(&path).unwrap();
+        assert!(!claim(&path, &open()).unwrap() && asked_to_end(&path));
+        drop(first);
+        let second = open();
+        assert!(claim(&path, &second).unwrap() && !asked_to_end(&path));
+        drop(second);
+        ask_to_end(&path).unwrap();
+        assert!(!asked_to_end(&path));
+        for name in ["lock", "gate"] {
+            std::fs::remove_file(path.with_extension(name)).unwrap();
+        }
     }
 
     #[test]
