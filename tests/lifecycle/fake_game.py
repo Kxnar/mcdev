@@ -15,6 +15,8 @@ if os.path.exists(path):
     os.unlink(path)
 logs = os.path.join(run, "client/logs")
 os.makedirs(logs, exist_ok=True)
+# dev.gradle writes this just before the game starts, which tells its crash reports from older ones.
+open(os.path.join(run, "resources"), "w").close()
 with open(os.path.join(logs, "latest.log"), "w") as log:
     log.write("[12:00:00] [main/INFO] (Minecraft) hello\n[12:00:03] [mcdev request/INFO] (mcdev) Java reload replaced a.B, a.C\n[12:00:05] [Server thread/ERROR] (Minecraft) Encountered an unexpected exception\n")
 server = listen(path)
@@ -24,6 +26,13 @@ ALL = getattr(socket, "MSG_WAITALL", 0)
 def answer(connection, message):
     body = json.dumps(message).encode()
     connection.sendall(struct.pack(">I", len(body)) + b"J" + body)
+
+
+def crash():
+    reports = os.path.join(run, "client/crash-reports")
+    os.makedirs(reports, exist_ok=True)
+    with open(os.path.join(reports, "crash.txt"), "w") as report:
+        report.write("---- Minecraft Crash Report ----\n// Oops.\n\nTime: now\nDescription: Ticking entity\n\njava.lang.NullPointerException: because it is null\n\tat a.B.tick(B.java:1)\n\nA detailed walkthrough of the error")
 
 
 while True:
@@ -41,11 +50,14 @@ while True:
         elif request["tool"] == "mc_state":
             answer(connection, {"result": {"kind": "client", "client": {"ready": True}, "pid": os.getpid()}})
         elif request["tool"] == "mc_act":
-            reports = os.path.join(run, "client/crash-reports")
-            os.makedirs(reports, exist_ok=True)
-            with open(os.path.join(reports, "crash.txt"), "w") as report:
-                report.write("---- Minecraft Crash Report ----\n// Oops.\n\nTime: now\nDescription: Ticking entity\n\njava.lang.NullPointerException: because it is null\n\tat a.B.tick(B.java:1)\n\nA detailed walkthrough of the error")
+            crash()
             sys.exit(1)
+        elif request["tool"] == "mc_world" and request["args"].get("action") == "save":
+            # Crashed, but still saving. Then in a world of someone else.
+            crash()
+            answer(connection, {"error": {"code": "world_closed", "message": "the test world is closing"}})
+        elif request["tool"] == "mc_world" and request["args"].get("action") == "seed":
+            answer(connection, {"error": {"code": "not_test_world" if request["args"]["seed"] else "world_closed", "message": "from the game"}})
         elif request["args"].get("action") == "stop" and mode != "hung":
             open(os.path.join(run, "saved"), "w").close()
             answer(connection, {"result": {"saved": True}})

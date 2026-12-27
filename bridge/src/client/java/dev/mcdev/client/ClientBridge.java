@@ -148,7 +148,7 @@ public final class ClientBridge implements ClientModInitializer, ClientSide {
 	static Minecraft inWorld() {
 		Minecraft minecraft = Minecraft.getInstance();
 		if (minecraft.level == null || minecraft.player == null) throw GameThread.notReady("the player");
-		if (!World.loaded()) throw new Failure("not_test_world", "the game is not in the test world this run owns");
+		if (!World.loaded()) throw World.notOwned();
 		return minecraft;
 	}
 

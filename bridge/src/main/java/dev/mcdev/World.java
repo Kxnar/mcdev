@@ -24,6 +24,8 @@ public final class World {
 
 	private static volatile MinecraftServer server;
 	private static volatile boolean owned;
+	/** Whether the server is ours but is saving and about to end, by itself or after a crash. Nothing may drive it any more. */
+	private static volatile boolean closing;
 	private static volatile boolean entered;
 	private static volatile CompletableFuture<Boolean> stopped = new CompletableFuture<>();
 	public static final GameThread THREAD = new GameThread("server", () -> server);
@@ -48,8 +50,10 @@ public final class World {
 		tickTimeCount = 0;
 		TICKS.clear();
 		stopped = new CompletableFuture<>();
-		server = started;
+		closing = false;
+		// Whoever sees the server also sees whose it is.
 		owned = isOwned;
+		server = started;
 		entered |= isOwned;
 		if (!isOwned) {
 			Bridge.LOGGER.warn("Ignoring {}: only the test world can be driven", world);
@@ -79,7 +83,11 @@ public final class World {
 
 	public static void stopping(MinecraftServer stopping) {
 		if (stopping != server) return;
-		if (owned) Tweaks.restoreAll(false);
+		if (owned) {
+			Tweaks.restoreAll(false);
+			// First, so that nobody sees a world that is neither.
+			closing = true;
+		}
 		owned = false;
 		THREAD.failAll(new Failure("world_closed", "the test world closed"));
 		Bridge.EVENTS.reset();
@@ -88,6 +96,8 @@ public final class World {
 	public static void stopped(MinecraftServer done, boolean saved) {
 		if (done != server) return;
 		server = null;
+		// After that, so that whoever still had the server can tell that it is gone. The next world may be someone else's.
+		closing = false;
 		//? if <1.20.5
 		/*Ticks.ACTIVE.reset();*/
 		stopped.complete(saved);
@@ -146,8 +156,18 @@ public final class World {
 	public static MinecraftServer server() {
 		MinecraftServer current = server;
 		if (current == null) throw GameThread.notReady("server");
-		if (!owned) throw new Failure("not_test_world", "the game is not in the test world this run owns");
+		if (!owned) {
+			Failure why = notOwned();
+			// It may have closed since the first line.
+			throw server == current ? why : GameThread.notReady("server");
+		}
 		return current;
+	}
+
+	/** Why the world that is open may not be driven. For one that closes, the CLI looks whether the game crashed. */
+	public static Failure notOwned() {
+		if (closing) return new Failure("world_closed", "the test world is closing");
+		return new Failure("not_test_world", "the game is not in the test world this run owns");
 	}
 
 	public static long tick(MinecraftServer of) {

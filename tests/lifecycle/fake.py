@@ -349,6 +349,22 @@ def a_crash_is_called_one(project):
 
 
 @check
+def a_crash_is_told_while_the_world_still_saves(project):
+    project.cli("start", "--wait")
+    error = project.cli("save", code=1)
+    assert error["code"] == "crashed" and "because it is null" in error["message"], error
+    # The report is there, but it says nothing about a world that is not ours.
+    assert project.cli("seed", "1", code=1) == {"code": "not_test_world", "message": "from the game"}
+    project.cli("stop")
+    project.gone()
+    # Nor does one from an earlier game about the next.
+    time.sleep(0.1)
+    project.cli("start", "--wait")
+    assert project.cli("seed", "0", code=1)["code"] == "world_closed"
+    project.cli("stop")
+
+
+@check
 def a_batch_is_one_call(project):
     server = project.server()
     server.call("mc_run", action="start")

@@ -193,6 +193,19 @@ def the_command_line_chooses_the_world():
     gone()
 
 
+# Counts the answers until 20 in a row say that the game crashed, or for a minute.
+ASK = """
+import collections, json, subprocess, sys, time
+told, row, end = collections.Counter(), 0, time.monotonic() + 60
+while row < 20 and time.monotonic() < end:
+    done = subprocess.run([sys.argv[1], "setblock", "0", "65", "2", "stone"], capture_output=True)
+    code = "ok" if done.returncode == 0 else json.loads(done.stdout or done.stderr)["error"]["code"]
+    told[code] += 1
+    row = row + 1 if code == "crashed" else 0
+print(json.dumps(told))
+"""
+
+
 def a_crash_after_a_reload_is_explained():
     cli("crash", "start", "--wait", "--timeout", "15m")
     source = os.path.join(FIXTURE, "src/main/java/fixture/mixin/MinecraftServerMixin.java")
@@ -202,12 +215,17 @@ def a_crash_after_a_reload_is_explained():
     try:
         with open(source, "w", encoding="utf-8", newline="") as file:
             file.write(before.replace(line, line + ' if (Fixture.counted > 0) throw new IllegalStateException("fixture crashes on purpose");'))
+        # Someone who goes on asking, also while the crashed server still saves its world.
+        asking = subprocess.Popen([sys.executable, "-c", ASK, os.path.join(HOME, "bin/mcdev")], cwd=FIXTURE, env={**os.environ, **ENV, "MCDEV_RUN": "crash"}, stdout=subprocess.PIPE, text=True)
         subprocess.run([os.path.join(HOME, "bin/mcdev"), "reload", "java"], cwd=FIXTURE, env={**os.environ, **ENV, "MCDEV_RUN": "crash"}, capture_output=True)
         time.sleep(1)
         error = cli("crash", "setblock", 0, 65, 2, "stone", code=1)
         assert error["code"] == "crashed" and "fixture crashes on purpose" in error["message"], error
         assert "MinecraftServerMixin" in error["detail"]["last_java_reload"]["replaced"] and os.path.exists(error["detail"]["crash_report"]), error
         gone()
+        told = json.loads(asking.communicate(timeout=60)[0])
+        print(f"      told {told}", flush=True)
+        assert told.get("crashed") and not {"not_test_world", "world_closed", "not_ready"} & set(told), told
         assert cli("crash", "state", code=1)["code"] == "crashed"
     finally:
         with open(source, "w", encoding="utf-8", newline="") as file:
