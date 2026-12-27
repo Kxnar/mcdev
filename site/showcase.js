@@ -151,8 +151,23 @@ for (const link of document.querySelectorAll('.play')) {
         if (other !== video) other.pause();
       }
     });
+    const play = () => video.play().catch(() => { /* Native controls remain available. */ });
+    // WebKit can wait on the first frame even with the whole clip buffered.
+    // Retry once if the clock stays stuck. Keep the same source and position.
+    video.addEventListener('waiting', function retryStart() {
+      const position = video.currentTime;
+      if (position > 0.5 || video.seeking || video.readyState !== video.HAVE_CURRENT_DATA) return;
+      video.removeEventListener('waiting', retryStart);
+      setTimeout(() => {
+        if (video.paused || video.seeking || video.currentTime !== position) return;
+        const buffered = video.buffered;
+        if (!buffered.length || buffered.start(0) > position || buffered.end(0) < position + 0.5) return;
+        video.pause();
+        play();
+      }, 200);
+    });
     link.replaceWith(video);
     video.focus({ preventScroll: true });
-    video.play().catch(() => { /* Native controls remain available. */ });
+    play();
   });
 }
