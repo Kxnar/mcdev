@@ -1,8 +1,14 @@
 #!/bin/bash
 # Takes every picture on the landing page from the running game, and the numbers beside them.
 # Needs a client running from `mcdev start --size 1596x871`, because parts are cut out by position. Also needs
-# mcdev on PATH, python3, and ffmpeg with libx264 and libwebp.
+# mcdev on PATH, Python 3, and ffmpeg with libx264 and libwebp. PYTHON names a Python other than python3 or python.
 set -eu
+# What Windows calls python3 can be a placeholder that only points to its store, so it has to run.
+runs() { "$1" -I -c 'import sys; sys.exit(sys.version_info < (3, 6))' </dev/null >/dev/null 2>&1; }
+if [ -z "${PYTHON:-}" ]; then
+  for PYTHON in python3 python; do runs "$PYTHON" && break; done
+fi
+runs "$PYTHON" || { echo "$PYTHON does not run Python 3. Set PYTHON to a command that does" >&2; exit 1; }
 here="$(cd "$(dirname "$0")" && pwd)"
 media="$here/../site/media"
 work="$(mktemp -d "${XDG_CACHE_HOME:-$HOME/.cache}/heliograph-capture.XXXXXX")"
@@ -59,7 +65,7 @@ quiet mcdev teleport 6.2 65 2.6
 quiet mcdev interact 7 66 0
 quiet mcdev wait screen heliograph:kiln
 mcdev tree > "$work/tree"
-quiet mcdev hover xy 2 2 --revision "$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["revision"])' "$work/tree")"
+quiet mcdev hover xy 2 2 --revision "$("$PYTHON" -I -c 'import json,sys; sys.stdout.write(str(json.load(open(sys.argv[1], encoding="utf-8"))["revision"]))' "$work/tree")"
 quiet mcdev pause
 quiet mcdev command "data merge block 7 66 0 {progress:128,stored:1180}"
 quiet mcdev step 1
@@ -102,11 +108,12 @@ ffmpeg -v error -y -framerate 20 -i "$work/loop-%02d.png" -filter_complex \
   -c:v libx264 -crf 21 -preset slow -movflags +faststart -an "$media/loop.mp4"
 ffmpeg -v error -y -i "$work/loop-08.png" -quality 86 "$media/loop.webp"
 
-python3 -I - "$work" "$media/captures.js" "$crop" <<'PY'
+"$PYTHON" -I - "$work" "$media/captures.js" "$crop" <<'PY'
 import json, sys
 work, out, crop = sys.argv[1:]
-read = lambda name: json.load(open(f"{work}/{name}"))
+# Windows would read and write another encoding and other line ends.
+read = lambda name: json.load(open(f"{work}/{name}", encoding="utf-8"))
 captures = {"lenses": read("lenses"), "tree": read("tree"), "open": read("open"), "closed": read("closed"), "crop": [int(n) for n in crop.split(",")]}
-open(out, "w").write("// Written by showcase/capture.sh from a running game.\nconst CAPTURES = " + json.dumps(captures, separators=(",", ":")) + ";\n")
+open(out, "w", encoding="utf-8", newline="\n").write("// Written by showcase/capture.sh from a running game.\nconst CAPTURES = " + json.dumps(captures, separators=(",", ":")) + ";\n")
 PY
 ls -l "$media"

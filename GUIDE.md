@@ -352,7 +352,7 @@ On Windows, `python tests/off_desktop.py COMMAND` runs a command away from your 
 
 ## Showcase
 
-With a client running in `showcase/`, `scene.sh` builds the machines and `capture.sh` takes every picture and number on the landing page. It takes about 80 seconds and needs Python 3 and ffmpeg. It cuts out parts of a picture of 1596x871, and fails with the usual smaller window:
+With a client running in `showcase/`, `scene.sh` builds the machines and `capture.sh` takes every picture and number on the landing page. It takes about 80 seconds and needs Python 3 and ffmpeg. On Windows, run it in Git Bash. It uses `python3` or `python`, whichever works, or the command in `PYTHON`. It cuts out parts of a picture of 1596x871, and fails with the usual smaller window:
 
 ```sh
 cd showcase
