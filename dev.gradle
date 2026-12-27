@@ -22,7 +22,6 @@ import java.nio.file.attribute.PosixFilePermissions
 import java.nio.file.attribute.UserPrincipal
 import java.nio.file.attribute.UserPrincipalNotFoundException
 import java.security.MessageDigest
-import java.util.concurrent.ConcurrentHashMap
 import java.util.zip.ZipFile
 
 import org.gradle.api.services.BuildService
@@ -67,6 +66,88 @@ class NewerGlfw implements CommandLineArgumentProvider, Serializable {
 }
 
 /**
+ * Holds build.lock while a build works on a run, for every service of the build in turn. To write its configuration
+ * cache, Gradle closes everything it configured with and starts anew for the tasks, maybe with these classes loaded
+ * once more. Static fields would then not be shared, but a JVM knows its threads by name, so this is one. For the same
+ * reason nobody may name its type to call it.
+ */
+class LockKeeper extends Thread {
+	/** How long the lock outlasts one service if another should follow. Only a build that ends in between takes that long. */
+	private static final long PATIENCE = 10_000_000_000L
+
+	private final FileChannel file
+	private int users = 1
+	private boolean tasksFollow, ended
+	private long left
+
+	private LockKeeper(String name, FileChannel file) {
+		super(name)
+		this.file = file
+		daemon = true
+	}
+
+	/** The keeper for this run, for one more user. Null if another process has the lock. */
+	static Object join(String run) {
+		def name = "mcdev build.lock ${run}".toString()
+		// The same object for everyone in this JVM.
+		synchronized (name.intern()) {
+			def root = Thread.currentThread().threadGroup
+			while (root.parent != null) root = root.parent
+			def threads = new Thread[root.activeCount() * 2 + 64]
+			int count = root.enumerate(threads, true)
+			for (int i = 0; i < count; i++) {
+				if (threads[i].name == name && threads[i].enter()) return threads[i]
+			}
+			def file = FileChannel.open(Path.of(run, 'build.lock'), StandardOpenOption.CREATE, StandardOpenOption.WRITE)
+			def keeper = null
+			try {
+				if (file.tryLock() == null) return null
+				// Written with the lock, for when it was taken.
+				file.truncate(0).write(java.nio.ByteBuffer.wrap('1'.bytes))
+				keeper = new LockKeeper(name, file)
+				keeper.start()
+				return keeper
+			} finally {
+				if (keeper == null) file.close()
+			}
+		}
+	}
+
+	/** False if the lock is free again. */
+	synchronized boolean enter() {
+		if (ended) return false
+		users++
+		return true
+	}
+
+	/** Whether our first task is still to come, in the service that is there now or in one after it. */
+	synchronized void expectTasks(boolean expected) {
+		tasksFollow = expected
+	}
+
+	synchronized void leave() {
+		if (--users > 0) return
+		left = System.nanoTime()
+		if (!tasksFollow) release()
+		notifyAll()
+	}
+
+	private void release() {
+		ended = true
+		file.close()
+	}
+
+	@Override
+	synchronized void run() {
+		while (!ended) {
+			long rest = users > 0 ? 0 : PATIENCE - (System.nanoTime() - left)
+			if (users == 0 && rest <= 0) release()
+			else wait(rest.intdiv(1_000_000) + (users > 0 ? 0 : 1))
+		}
+	}
+}
+
+/**
  * Tells mcdev that this Gradle works on a run, from its start to its end, so that waiting for the game does not give
  * up early. The system frees the lock if Gradle dies.
  */
@@ -76,53 +157,24 @@ abstract class Working implements BuildService<Working.Parameters>, AutoCloseabl
 		Property<String> getRun()
 	}
 
-	/**
-	 * Files that a service closed while their build goes on, by path. To write its configuration cache, Gradle closes
-	 * everything it configured with and starts anew for the tasks. The next service takes the file from here, still locked.
-	 */
-	private static final Map<String, FileChannel> HANDED_OVER = new ConcurrentHashMap<>()
-	/** How long one waits there. Only a build that ends in between leaves it that long. */
-	private static final long PATIENCE = 10_000
-
-	private FileChannel file
-	private volatile boolean tasksFollow
+	private Object keeper
 
 	Working() {
-		file = HANDED_OVER.remove(parameters.run.get())
-		if (file != null) return
 		try {
 			PrepareRun.prepareDirectories(parameters.base.get(), parameters.run.get())
-			file = FileChannel.open(Path.of(parameters.run.get(), 'build.lock'), StandardOpenOption.CREATE, StandardOpenOption.WRITE)
-			// Written with the lock, for when it was taken. Another Gradle that has it does as well. Closing the file
-			// here would then take the lock from a service like this in the same process.
-			if (file.tryLock() != null) file.truncate(0).write(java.nio.ByteBuffer.wrap('1'.bytes))
+			keeper = LockKeeper.join(parameters.run.get())
 		} catch (IOException | GradleException | OverlappingFileLockException ignored) {
 			// If it matters, preparing the run says so.
 		}
 	}
 
-	/** Our first task will run, in this service or in one after it. */
-	void expectTasks() {
-		tasksFollow = true
-	}
-
-	/** It runs in this one. */
-	void tasksBegan() {
-		tasksFollow = false
+	void expectTasks(boolean expected) {
+		keeper?.expectTasks(expected)
 	}
 
 	void close() {
-		if (file == null) return
-		if (!tasksFollow) {
-			file.close()
-			return
-		}
-		def (String run, FileChannel left) = [parameters.run.get(), file]
-		HANDED_OVER.put(run, left)
-		Thread.startDaemon('mcdev build.lock') {
-			Thread.sleep(PATIENCE)
-			if (HANDED_OVER.remove(run, left)) left.close()
-		}
+		keeper?.leave()
+		keeper = null
 	}
 }
 
@@ -131,7 +183,7 @@ class AnnounceWork implements Action<Task>, Serializable {
 	Provider<Working> working
 
 	void execute(Task task) {
-		working.get().tasksBegan()
+		working.get().expectTasks(false)
 	}
 }
 
@@ -339,9 +391,10 @@ if (gradle.parent == null) {
 	gradle.settingsEvaluated { settings ->
 		def (String name, File base, String root, File run) = runOf(settings.rootDir)
 		def service = working(base, run)
-		service.get()
+		// A build before this one may have expected some.
+		service.get().expectTasks(false)
 		gradle.taskGraph.whenReady { graph ->
-			if (graph.allTasks.any { it.name == 'mcdevAnnounce' }) service.get().expectTasks()
+			service.get().expectTasks(graph.allTasks.any { it.name == 'mcdevAnnounce' })
 		}
 	}
 }

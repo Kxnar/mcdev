@@ -20,6 +20,31 @@ BEGUN, WAITED = (os.path.join(BASE, name).replace("\\", "/") for name in ("begun
 SLOW = f"""
 rootProject {{ tasks.configureEach {{ if (it.name == 'mcdevAnnounce') it.doFirst {{ new File('{BEGUN}').text = ''; Thread.sleep(2000); new File('{WAITED}').text = '' }} }} }}
 """
+# Goes on after it, for longer than the lock waits for a service that never comes.
+LONG = f"""
+rootProject {{ tasks.configureEach {{ if (it.name == 'mcdevAnnounce') it.doFirst {{ new File('{BEGUN}').text = '' }} }} }}
+gradle.taskGraph.whenReady {{ it.allTasks.find {{ it.name == 'mcdevAnnounce' }}.doLast {{ Thread.sleep(12000); new File('{WAITED}').text = '' }} }}
+"""
+# Gradle can load the classes of dev.gradle once more during a build. Here the lock is taken by classes that are not
+# those of any service.
+AGAIN = """
+class Again {
+    static void join(String script, String run) {
+        def text = new File(script).text
+        def source = text.substring(text.indexOf('class LockKeeper'), text.indexOf('abstract class Working'))
+        source = 'import java.nio.channels.FileChannel; import java.nio.file.*\\n' + source.substring(0, source.lastIndexOf('/**'))
+        def keeper = new GroovyClassLoader(Again.classLoader).parseClass(source).join(run)
+        keeper.expectTasks(true)
+        keeper.leave()
+    }
+    static void look() {
+        def keepers = Thread.allStackTraces.keySet().findAll { it.name.startsWith('mcdev build.lock ') }
+        println "keepers: ${keepers.collect { it.class.classLoader.class.simpleName }}"
+    }
+}
+gradle.beforeSettings { Again.join('SCRIPT', 'RUN') }
+rootProject { tasks.configureEach { if (it.name == 'mcdevAnnounce') it.doFirst { Again.look() } } }
+"""
 CHECKS = []
 
 
@@ -60,8 +85,8 @@ def gradle(run, extra, *args):
             return process.returncode, text.read(), taken, during, time.monotonic() - left
 
 
-def held_throughout(run, *args):
-    code, text, taken, during, after = gradle(run, SLOW, *args)
+def held_throughout(run, *args, script=SLOW):
+    code, text, taken, during, after = gradle(run, script, *args)
     assert code == 0, text[-3000:]
     assert len(during) > 20 and all(during), f"free in {during.count(False)} of {len(during)} looks before the first task"
     assert taken == 1, f"taken {taken} times"
@@ -86,6 +111,16 @@ def while_the_configuration_cache_is_written_and_read():
     [lock] = glob.glob(os.path.join(BASE, "m", "runs", "cached-*", "build.lock"))
     assert os.path.getmtime(lock) >= os.path.getmtime(WAITED), "the first task did not take the lock"
     assert after < 1, f"held for {after:.1f} s after Gradle"
+
+
+@check
+def classes_that_are_loaded_twice_share_it():
+    held_throughout("twice", UNCACHED)
+    [run] = glob.glob(os.path.join(BASE, "m", "runs", "twice-*"))
+    again = AGAIN.replace("SCRIPT", os.path.join(HOME, "dev.gradle").replace("\\", "/")).replace("RUN", run.replace("\\", "\\\\"))
+    for cache in (UNCACHED, CACHED):
+        text = held_throughout("twice", cache, script=again + LONG)
+        assert "keepers: [InnerLoader]" in text, text[-3000:]
 
 
 @check
