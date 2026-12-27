@@ -268,11 +268,16 @@ def captures():
 def fixed():
     """A seeded fixed recording repeats exactly from the same scene, with frames left out before each."""
     fresh()
+    # Grass under the earlier wall can turn to dirt, then regrow between recordings.
+    mc("command", "fill -12 64 -4 12 64 20 minecraft:grass_block replace minecraft:dirt")
     mc("command", "setblock 0 64 3 lava")
     for x in (-1, 1):
         mc("setblock", x, 65, 3, "minecraft:campfire")
     mc("teleport", 0.5, 65, 0.5, "--yaw", 0, "--pitch", 35)
     mc("command", "time set midnight")  # No clouds to speak of.
+    # On a fresh launch the last chunks on the horizon can still be arriving.
+    if mc("state")["server"]["tick"] < 400:
+        mc("wait", "frames", 1500, "--timeout", "40s")
     films = []
     for seed in (5, 5, 6):
         settle()
