@@ -119,7 +119,12 @@ def main():
                 print(f"FAIL  {body.__name__}: {e}", flush=True)
     finally:
         subprocess.run([*GRADLE, "--stop"], cwd=FIXTURE, capture_output=True)
-        shutil.rmtree(BASE, ignore_errors=True)
+        # The daemon writes there once more when it leaves, a moment after that.
+        quiet, end = 0, time.monotonic() + 20
+        while quiet < 4 and time.monotonic() < end:
+            quiet = 0 if os.path.exists(BASE) else quiet + 1
+            shutil.rmtree(BASE, ignore_errors=True)
+            time.sleep(0.5)
     sys.exit(1 if failed else 0)
 
 
