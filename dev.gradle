@@ -79,7 +79,7 @@ abstract class Working implements BuildService<Working.Parameters>, AutoCloseabl
 
 	Working() {
 		try {
-			PrepareRun.makePrivate(parameters.base.get(), parameters.run.get())
+			PrepareRun.prepareDirectories(parameters.base.get(), parameters.run.get())
 			file = FileChannel.open(Path.of(parameters.run.get(), 'build.lock'), StandardOpenOption.CREATE, StandardOpenOption.WRITE)
 			// Written with the lock, for when it was taken. Another Gradle that has it does as well. Closing the file
 			// here would then take the lock from a service like this in the same process.
@@ -153,7 +153,7 @@ class PrepareRun implements Action<Task>, Serializable {
 		}
 	}
 
-	static void makePrivate(String base, String run) {
+	static void prepareDirectories(String base, String run) {
 		// One that is there already may have the usual rules of Windows. Those inside have their own.
 		if (!System.getProperty('os.name').startsWith('Windows') || !Files.exists(Path.of(base))) makePrivate(Path.of(base))
 		makePrivate(Path.of(base, 'runs'))
@@ -162,7 +162,7 @@ class PrepareRun implements Action<Task>, Serializable {
 
 	void execute(Task task) {
 		def dir = Path.of(run)
-		makePrivate(base, run)
+		prepareDirectories(base, run)
 		if (dir.resolve('sock').toString().bytes.length > 107) {
 			throw new GradleException("mcdev: ${dir}/sock is too long for a socket, set a shorter MCDEV_DIR")
 		}
