@@ -111,7 +111,7 @@ If the host starts it elsewhere, set `MCDEV_PROJECT` to the project. The tools a
 - `wait ready` reports `screen_waiting` when the game asks something first, such as Fabric's warning about removed content. Use `tree` and `click` to answer it.
 - `reload assets ID` and `reload data ID` apply an edited texture, model, language file, recipe or tag from your source tree. New files, files the build changes and startup data answer `restart_required`.
 - `goto` finds its way around obstacles, up steps and down short drops, through what the client has loaded. `--via X Y Z` adds stops. `follow` walks straight.
-- `logs` reads the game's log and newest crash report from disk, so it also answers after a crash. Pass its `cursor` to `--after` for only what is new.
+- [`logs`](docs/logs.md) reads the game's log and newest crash report from disk, so it also answers after a crash. Pass its `cursor` to `--after` for only what is new.
 - `events` include messages: chat, the action bar and titles.
 - `pause`, `step N` and `resume` control server ticks exactly. `tick rate 200 --for 400` runs ticks quickly and restores the rate.
 

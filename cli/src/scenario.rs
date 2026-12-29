@@ -184,7 +184,7 @@ pub fn test(run: &Run, files: &[PathBuf], report: impl Fn(&Value)) -> Result<usi
     let mut failures = 0;
     for file in files {
         let text = fs::read_to_string(file).map_err(|e| usage(format!("{}: {e}", file.display())))?;
-        let since = logs::read(run, &request::State { limit: Some(0), ..Default::default() }).ok().and_then(|l| l["cursor"].as_str().map(String::from));
+        let since = logs::cursor(run);
         let begun = Instant::now();
         let mut memory = Memory::default();
         let mut steps = 0;
